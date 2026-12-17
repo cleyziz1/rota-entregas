@@ -1,0 +1,38 @@
+# Rota
+
+Aplicativo local para Windows 64 bits que acompanha pacotes do Mercado Livre, Amazon Brasil e Shopee e envia avisos do Windows. A interface, o histórico e a confirmação de recebimento são locais. O programa não consulta o Gmail.
+
+## Instalação
+
+Baixe o ZIP da [versão mais recente](https://github.com/cleyziz1/rota-entregas/releases/latest), extraia a pasta inteira e abra `Entregas.exe`. São necessários o .NET Desktop Runtime 8 x64 e o Microsoft Edge WebView2 Runtime. O executável não tem assinatura digital. Para atualizar, encerre o Rota na bandeja e extraia a nova versão em outra pasta. O perfil fica separado dos arquivos do programa.
+
+## Uso
+
+- Em **Conexões**, escolha a loja e entre na conta pela janela oficial. Se um login abrir uma segunda janela, conclua a autenticação nela. Use **Meus pedidos** caso o retorno do login fique vazio. Em seguida, selecione **Voltar e sincronizar**.
+- Quando uma entrega acompanhada for marcada como entregue, responda **Sim, recebi** para movê-la para **Finalizadas**. Com **Ainda não**, o pacote fica em Entregas sem aparecer em rota. Use **Confirmar recebimento** mais tarde. Se a loja demorar para atualizar, escolha **Já recebi este pacote**. Nenhum desses botões confirma recebimento na loja ou libera pagamento. Compras antigas descobertas já concluídas entram diretamente no histórico.
+- O painel importa os pacotes que reconhece na página de compras. Para uma entrega ausente, abra os detalhes no site, copie a URL HTTPS de rastreio e cole em **Adicionar**. Códigos avulsos de transportadoras não funcionam como links.
+- O lápis altera o nome local do pacote. Arquivar interrompe as consultas individuais sem cancelar compras. Em **Arquivo** é possível restaurar um pacote.
+- Em **Preferências**, ajuste o raio para 500 m, 1 km ou 2 km. O limite inicial é de 1 km. Há também avisos por até três paradas, até 15 minutos ou indicação de chegada iminente, quando reconhecidos no texto da loja. A Shopee usa apenas status.
+- Fechar ou ocultar a janela mantém o processo na bandeja. Para parar, use **Sair**. Reabra o app após reiniciar o Windows. Os avisos precisam do computador acordado, de internet e de notificações permitidas pelo Windows.
+
+## Dados e precisão
+
+Os conectores usam WebView2 para ler as páginas das lojas com a sessão local. O Rota não pede senhas no painel e não precisa de conta de desenvolvedor. A sessão anterior é reutilizada se ainda estiver válida. Mudanças nas páginas, verificação de identidade ou um login expirado podem interromper a importação. A autenticação depende da loja.
+
+O Rota consulta as listas em intervalos de aproximadamente 90 segundos e os detalhes dos pacotes ativos em intervalos de 30 a 120 segundos, mais o tempo de carregamento. Reavalia a página aberta na janela da loja e até três mapas carregados a cada três segundos. Isso não acelera a atualização do GPS da loja. Os horários no histórico indicam a detecção de mudanças pelo programa.
+
+O app verifica as compras reconhecidas nas páginas carregadas. Para importar outra página do histórico, abra-a em **Conexões** e aguarde a leitura. Se a loja mudar o link de uma compra, o app tenta recuperá-lo pelo identificador do pacote. Um mapa sem atualização deixa de aparecer após dois minutos. A proximidade expira em três minutos e o status de saída para entrega em quinze minutos sem leitura válida.
+
+O mapa interativo usa Leaflet e imagens do OpenStreetMap. Quando o mapa do pedido informa o centro, o zoom e dois marcadores identificáveis, o Rota estima posições pela projeção de Mercator. A linha tracejada mede a separação entre os marcadores. Ela não representa uma rota por ruas, nem um prazo. O ponto do pacote pode estar arredondado ou atrasado. Quando não consegue calcular posições, o app tenta exibir a área do mapa da loja ou informa que só há status.
+
+O perfil de login fica em `%LOCALAPPDATA%\RadarEntregas\Perfil`. O painel usa armazenamento local separado em `%LOCALAPPDATA%\RadarEntregas\Painel` para nomes, links, status, eventos e preferências. O histórico não inclui as coordenadas. As imagens do mapa interativo são solicitadas ao OpenStreetMap para a área exibida. O motor WebView2 pode manter seu próprio cache de navegação.
+
+## Desenvolvimento
+
+Requer .NET SDK 8, Node.js 22 ou superior e o WebView2 Runtime. Execute `npm ci`, `npm test` e `npm run build`. A publicação fica em `release` e requer o .NET Desktop Runtime 8 x64. Copie a pasta publicada inteira para atualizar a instalação com o aplicativo encerrado.
+
+- `Entregas/Program.cs` e `Entregas/Fontes.cs` cuidam da janela nativa, das conexões, dos avisos e do temporizador.
+- `Entregas/monitor.js` interpreta status, links e mapas reconhecidos nas páginas de pedidos.
+- `ui/model.mjs` organiza o agendamento, a identificação dos pacotes e as mudanças de status.
+- `ui/main.js` e `ui/style.css` implementam o painel e o mapa.
+- `testes.cjs` e `tests/rota.mjs` exercitam regras e controles com dados sintéticos.

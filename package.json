@@ -1,0 +1,25 @@
+{
+  "name": "monitoramento-de-entrega",
+  "version": "1.1.0",
+  "description": "Rota - monitor local de entregas para Windows",
+  "scripts": {
+    "test": "node testes.cjs && node --test tests/*.mjs",
+    "build": "node build.cjs && dotnet publish Entregas -c Release -r win-x64 --self-contained false -o release"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@resvg/resvg-js": "^2.6.2",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "leaflet": "^1.9.4",
+    "lucide": "^1.92.0"
+  },
+  "private": true,
+  "devDependencies": {
+    "prettier": "^3.10.3"
+  }
+}

@@ -1,0 +1,15 @@
+bin/
+obj/
+*.user
+estado*.json
+node_modules/
+release/
+artifacts/
+*.log
+Avisar.ps1
+*.zip
+*.pdb
+.env*
+**/RadarEntregas/
+**/Perfil/
+**/Painel/
