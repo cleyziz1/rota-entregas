@@ -298,11 +298,203 @@ function shopeeTitle(el, visible) {
   }
   return [...new Set(names)].join(" + ");
 }
-function ler() {
+function evento(text) {
+  const t = normal(text).replace(
+    /^(?:status|situacao|ultima atualizacao)(?: atual| do pedido| da entrega)?\s*[:–-]?\s*/,
+    "",
+  );
+  if (
+    !t ||
+    /[?]|sera entregue|ainda nao|quando |como |caso |se (?:o|a) |previsao de chegada em dias|nao recebi/.test(
+      t,
+    )
+  )
+    return "";
+  if (
+    /nao entregue|destinatario ausente|delivery attempt|delivery failed|insucesso na entrega/.test(
+      t,
+    )
+  )
+    return "Tentativa de entrega sem sucesso";
+  if (
+    /pronto para (?:ser coletado|coleta)|^aguardando coleta$|etiqueta .*criada/.test(
+      t,
+    )
+  )
+    return "Aguardando envio";
+  if (
+    /entregue (?:a|para) (?:a |o )?transportadora|recebido (?:na|no|em|pela|pelo) |coletad[oa]|postad[oa]|encaminhad[oa]|em deslocamento|despachad[oa]|pedido enviado|in transit|shipped|picked up/.test(
+      t,
+    )
+  )
+    return "Em trânsito";
+  if (
+    /saiu para (?:a )?entrega|em rota (?:para|de) entrega|em processo de entrega|out for delivery/.test(
+      t,
+    )
+  )
+    return "Saiu para entrega";
+  if (
+    /objeto entregue|entregue ao destinatario|^delivered\b|entrega realizada com sucesso/.test(
+      t,
+    )
+  )
+    return "Entrega concluída";
+  if (
+    /em separacao|pedido recebido|pagamento (?:aprovado|confirmado)|pedido aprovado|em producao|em manipulacao|faturad[oa]|nota fiscal emitida|processing|preparing shipment/.test(
+      t,
+    )
+  )
+    return "Em preparação";
+  if (/^recebido$/.test(t)) return "";
+  return detectar(t);
+}
+
+// Both pages include future delivery steps as ordinary visible text.
+function statusOficial(el, lines, vis) {
+  const mapStep = (value) => {
+    const t = normal(value);
+    if (t === "enviado") return "Enviado";
+    if (t === "pedido realizado") return "Pedido realizado";
+    if (t === "em producao") return "Em produção";
+    return evento(t);
+  };
+  const steps = [...el.querySelectorAll("li")]
+    .filter(vis)
+    .map((e) => normal(e.innerText))
+    .map((t) =>
+      t.match(
+        /^(pedido realizado|pagamento aprovado|em producao|enviado|saiu para entrega|entregue)\s*\d{1,2}\s+[a-z]{3}\.?\s*·\s*\d{1,2}:\d{2}$/,
+      ),
+    )
+    .filter(Boolean);
+  const summary = normal(lines.join(" ")).split(
+    /codigo de rastreio|acompanhe seu pedido/,
+  )[0];
+  const current = summary.match(
+    /\b(cancelado|entregue|saiu para entrega|enviado|em producao|pagamento aprovado|pedido realizado)$/,
+  );
+  if (current) return mapStep(current[1]);
+  if (steps.length) return mapStep(steps.at(-1)[1]);
+  return "";
+}
+
+function statusLoggi(el, vis) {
+  const titles = [...el.querySelectorAll("h1,h2,h3,[role=heading]")].filter(
+    vis,
+  );
+  for (const title of titles) {
+    const t = normal(title.innerText);
+    if (
+      /^aguardando (envio|coleta)|etiqueta .*criada|pronto para ser coletado/.test(
+        t,
+      )
+    )
+      return "Aguardando envio";
+    if (/^em preparacao/.test(t)) return "Em preparação";
+    if (/^em rota$|a caminho do destino final/.test(t))
+      return "Saiu para entrega";
+    if (/^pacote em movimentacao|^em movimentacao/.test(t))
+      return "Em trânsito";
+    const status = evento(t);
+    if (status && !status.startsWith("Entrega prevista")) return status;
+  }
+  return "";
+}
+
+function previsaoWeb(lines) {
+  const i = lines.findIndex((t) =>
+    /^(previsao de entrega|entrega (prevista|estimada)|data estimada)/.test(
+      normal(t),
+    ),
+  );
+  if (i < 0) return "";
+  const label = lines[i];
+  if (
+    /^(previsao de entrega|entrega (prevista|estimada)|data estimada)\s*:?$/.test(
+      normal(label),
+    )
+  ) {
+    const next = lines[i + 1] || "";
+    return /^(?:ate )?(?:hoje|amanha|(?:[a-z]{3}\.?,? )?\d{1,2}(?:\/\d{1,2}(?:\/\d{2,4})?|\s+de\s+[a-z]+))$/i.test(
+      normal(next),
+    )
+      ? label + " " + next
+      : "";
+  }
+  return label.length < 100 ? label : "";
+}
+
+// Prefer the current step over future milestones and dated history over DOM order.
+function statusWeb(el, lines, vis) {
+  if (
+    /(^|\.)oficialfarma\.com\.br$/.test(location.hostname) &&
+    /^\/sales\/order\/view\b/.test(location.pathname)
+  )
+    return statusOficial(el, lines, vis);
+  if (location.hostname === "app.loggi.com") return statusLoggi(el, vis);
+  const fields = [
+    ...el.querySelectorAll(
+      '[aria-current="step"],.order-status,.shipment-status,.tracking-status,[data-testid="status"],.status-atual,.current-status',
+    ),
+  ]
+    .filter(vis)
+    .map((e) => e.innerText.trim())
+    .filter((t) => t && t.length < 100);
+  if (fields.length > 1 && new Set(fields).size > 1) return "";
+  for (const [i, line] of lines.entries()) {
+    const m = normal(line).match(
+      /^(?:status|situacao|ultima atualizacao)(?: atual| do pedido| da entrega)?\s*(?::|–|-|$)\s*(.*)$/,
+    );
+    if (m) fields.push(m[1] || lines[i + 1]);
+  }
+  for (const field of fields) {
+    if (!field) continue;
+    const status = evento(field);
+    if (status) return status;
+  }
+  const dated = [],
+    plain = [];
+  let date;
+  for (const line of lines) {
+    if (/previs|estimad/i.test(line)) continue;
+    const part = line.match(
+      /\b(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})\b(?:\s*(?:às|[-–,])?\s*(\d{1,2}):(\d{2}))?/i,
+    );
+    if (part) {
+      const [, d, m, y, h = 0, min = 0] = part;
+      date = Date.UTC(y.length === 2 ? 2000 + +y : +y, m - 1, +d, +h, +min);
+    }
+    const status = evento(
+      part ? line.replace(part[0], "").replace(/^[\s–:-]+/, "") : line,
+    );
+    if (!status) continue;
+    if (date != null) {
+      dated.push({ date, status });
+      date = null;
+    } else plain.push(status);
+  }
+  if (dated.length) return dated.sort((a, b) => b.date - a.date)[0].status;
+  if (new Set(plain).size === 1) return plain[0];
+  if (plain.length) return "";
+  const raw = fields.find(
+    (t) =>
+      /^[\p{L}][\p{L} -]{2,55}$/u.test(t) &&
+      !/^(status|situacao|ver detalhes|rastrear|acompanhar|carregando)$/i.test(
+        normal(t),
+      ),
+  );
+  if (raw) return "Status do site · " + raw;
+  return (
+    lines.map((t) => evento(t)).find((s) => s.startsWith("Entrega prevista")) ||
+    ""
+  );
+}
+function ler(web = false) {
   const host = location.hostname,
     path = location.pathname;
-  const shop = host.endsWith("shopee.com.br"),
-    ml = host.endsWith("mercadolivre.com.br");
+  const shop = !web && host.endsWith("shopee.com.br"),
+    ml = !web && host.endsWith("mercadolivre.com.br");
   const vis = (e) =>
     e &&
     e.getClientRects().length &&
@@ -310,7 +502,7 @@ function ler() {
   const body = document.body,
     text = body?.innerText || "";
   const login =
-    /login|signin|auth\.|verification|captcha/.test(host + path) ||
+    /login|signin|auth\.|verification|captcha/i.test(host + path) ||
     [
       ...document.querySelectorAll(
         "input[type=password],input[autocomplete=username],iframe[src*=captcha]",
@@ -319,16 +511,25 @@ function ler() {
     /verifique sua identidade|faça login para continuar|digite seu e-mail ou telefone|entre na sua conta para continuar|confirme que você é humano/i.test(
       text,
     );
-  if (login || text.trim().length < 12)
+  if (login || text.trim().length < (web ? 1 : 12))
     return { state: login ? "login" : "blank", items: [] };
   const list =
-    !!document.querySelector("#mis-compras-title") ||
-    /\/(?:compras|purchases\/list|order-history|your-orders|purchase|order-history\/ref=[^/]*)\/?$/.test(
-      path,
-    );
+    !web &&
+    (!!document.querySelector("#mis-compras-title") ||
+      /\/(?:compras|purchases\/list|order-history|your-orders|purchase|order-history\/ref=[^/]*)\/?$/.test(
+        path,
+      ));
   const valid =
     /(?:purchase|order|track|shipment|compra|pedido|progress|envio|rastre|shipping|pacote|delivery|your-account\/ship)/i;
-  if (!valid.test(path)) return { state: "other", items: [] };
+  if (
+    web &&
+    (/\/sales\/order\/history\/?$/.test(path) ||
+      document.querySelectorAll(
+        ".order-card,tr[id^=my-orders-table],#my-orders-table tbody tr",
+      ).length > 1)
+  )
+    return { state: "unknown", items: [] };
+  if (!web && !valid.test(path)) return { state: "other", items: [] };
   const clean = (t) => (t || "").replace(/\s+/g, " ").trim().slice(0, 125);
   const items = [];
   const cards = new Set();
@@ -413,7 +614,9 @@ function ler() {
           t,
         ),
     );
-    let status = statusAtual(header, relevant, shop);
+    let status = web
+      ? statusWeb(el, relevant, vis)
+      : statusAtual(header, relevant, shop);
     if (
       !list &&
       /comecamos o percurso|estamos fazendo outras entregas antes da sua/.test(
@@ -422,15 +625,16 @@ function ler() {
       !/concluída|Cancelada/.test(status)
     )
       status = "Saiu para entrega";
-    const eta =
-      relevant
-        .map((t) => t.replace(/^.*?(?=Chegará )/i, ""))
-        .find(
-          (t) =>
-            /^(?:chega(?:rá)? |entrega (?:prevista|estimada)|prev(isão|isto) (?:de|para)|receba (?:entre|até)|data estimada)/i.test(
-              t,
-            ) && t.length < 100,
-        ) || "";
+    const eta = web
+      ? previsaoWeb(relevant)
+      : relevant
+          .map((t) => t.replace(/^.*?(?=Chegará )/i, ""))
+          .find(
+            (t) =>
+              /^(?:chega(?:rá)? |entrega (?:prevista|estimada)|prev(isão|isto) (?:de|para)|receba (?:entre|até)|data estimada)/i.test(
+                t,
+              ) && t.length < 100,
+          ) || "";
     const photo = [...el.querySelectorAll("img[alt]")].find(
       (e) =>
         vis(e) &&
@@ -489,13 +693,18 @@ function ler() {
       const projected = mapaML(map);
       if (projected.driver) geo = projected;
     }
-    if (!shop && !list && !/concluída|Cancelada|Tentativa/.test(status)) {
+    if (
+      !web &&
+      !shop &&
+      !list &&
+      !/concluída|Cancelada|Tentativa/.test(status)
+    ) {
       const near = relevant
         .map((t) => detectar(t, false))
         .find((t) => t.startsWith("Está perto"));
       if (near) status = near;
     }
-    if (!status && map) status = "Em trânsito";
+    if (!status && map && (!web || geo.driver)) status = "Em trânsito";
     const historical = Boolean(
       ml &&
       list &&
@@ -524,8 +733,8 @@ function ler() {
       continue;
     const box = map?.getBoundingClientRect?.();
     items.push({
-      title,
-      code,
+      title: web ? "" : title,
+      code: web ? "" : code,
       url: url || "",
       status,
       historical,
@@ -553,13 +762,17 @@ function ler() {
       text,
     );
   return {
-    state: items.length || empty || (list && cards.size) ? "ok" : "unknown",
+    state:
+      items.length || (!web && empty) || (list && cards.size)
+        ? "ok"
+        : "unknown",
     list,
     items,
   };
 }
 if (typeof document === "undefined")
   module.exports = {
+    statusWeb,
     statusAtual,
     shopeeTitle,
     detectar,

@@ -1,4 +1,9 @@
-export const stores = { ml: "Mercado Livre", am: "Amazon", sh: "Shopee" };
+export const stores = {
+  ml: "Mercado Livre",
+  am: "Amazon",
+  sh: "Shopee",
+  web: "Outros sites",
+};
 export const pending = (p) =>
   p.status === "Entrega concluída" && p.pending === true;
 export const finished = (p) =>
@@ -73,6 +78,19 @@ export function urlOK(url, store) {
         am: "amazon.com.br",
         sh: "shopee.com.br",
       }[store];
+    if (store === "web")
+      return (
+        url.length <= 2048 &&
+        u.protocol === "https:" &&
+        !u.username &&
+        !u.password &&
+        !u.port &&
+        u.hostname.includes(".") &&
+        !/(?:\.(?:local|localhost|internal|lan)|\.\d+)\.?$/i.test(u.hostname) &&
+        !/(?:^|[/?#&.=])(password|signin|login|sessionid|oauth|signout|logout|access_token|refresh_token|id_token)(?:[/?#&.=]|$)/i.test(
+          url,
+        )
+      );
     return (
       u.protocol === "https:" &&
       (u.hostname === dom || u.hostname.endsWith("." + dom)) &&
@@ -91,7 +109,7 @@ export function urlOK(url, store) {
   }
 }
 export function add(db, store, url, alias) {
-  const code = codeFor(url);
+  const code = store === "web" ? "" : codeFor(url);
   let p = db.items.find(
     (x) =>
       x.store === store &&
@@ -103,7 +121,11 @@ export function add(db, store, url, alias) {
       id: crypto.randomUUID(),
       store,
       code,
-      title: "Pacote · " + stores[store],
+      title:
+        "Pacote · " +
+        (store === "web"
+          ? new URL(url).hostname.replace(/^www\./, "")
+          : stores[store]),
       status: "Aguardando consulta",
       events: [],
       updated: 0,
@@ -253,7 +275,7 @@ export function update(db, store, item, id, now = Date.now()) {
 export function nextTask(db, s, now) {
   if (s.busy || s.connecting || db.paused.includes(s.id) || now < s.retry)
     return null;
-  if (s.list <= now) return { id: "", url: "" };
+  if (s.id !== "web" && s.list <= now) return { id: "", url: "" };
   return (
     db.items
       .filter(

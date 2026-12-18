@@ -231,6 +231,10 @@ aside {
   height: 32px;
   border-radius: 10px;
 }
+.web {
+  background: #e5e1fb;
+  color: #524099;
+}
 .ml {
   background: #ffe655;
 }

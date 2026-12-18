@@ -1,6 +1,6 @@
 # Rota
 
-Aplicativo local para Windows 64 bits que acompanha pacotes do Mercado Livre, Amazon Brasil e Shopee e envia avisos do Windows. A interface, o histórico e a confirmação de recebimento são locais. O programa não consulta o Gmail.
+Aplicativo local para Windows 64 bits que acompanha pacotes por links HTTPS de lojas e transportadoras, importa compras do Mercado Livre, Amazon Brasil e Shopee e envia avisos do Windows. A interface, o histórico e a confirmação de recebimento são locais. O programa não consulta o Gmail.
 
 ## Instalação
 
@@ -8,6 +8,10 @@ Baixe o ZIP da [versão mais recente](https://github.com/cleyziz1/rota-entregas/
 
 ## Uso
 
+- Para a **Oficial Farma**, cole `https://www.oficialfarma.com.br/` em **Adicionar**. O Rota abre **Meus pedidos**. Entre, abra um pedido e clique em **Usar esta página**. Se preferir, siga o link da transportadora e clique no mesmo botão na página dela.
+- Para **outras lojas e transportadoras**, use **Conexões → Outros sites → Adicionar site**. Cole a página inicial para procurar uma entrega ou o link direto para monitorar um pacote. Use somente sites conhecidos. Confira o domínio antes de entrar. Links podem conter identificadores privados e ficam salvos no perfil local.
+- Se o site pedir login ou a leitura falhar, clique em **Abrir site** no pacote. **Usar esta página** troca o endereço acompanhado pelo atual. **Voltar e sincronizar** mantém o endereço original. Para acompanhar dois links separadamente, adicione cada um como um pacote.
+- A leitura genérica considera o texto visível, a etapa atual e eventos com datas. Funciona melhor em páginas de um único pacote que reabrem com o mesmo endereço. Páginas que exigem redigitar um código, CAPTCHA, rastreio em imagens ou em quadros externos podem exigir consulta manual. O Rota não preenche formulários de rastreio.
 - Em **Conexões**, escolha a loja e entre na conta pela janela oficial. Se um login abrir uma segunda janela, conclua a autenticação nela. Use **Meus pedidos** caso o retorno do login fique vazio. Em seguida, selecione **Voltar e sincronizar**.
 - Quando uma entrega acompanhada for marcada como entregue, responda **Sim, recebi** para movê-la para **Finalizadas**. Com **Ainda não**, o pacote fica em Entregas sem aparecer em rota. Use **Confirmar recebimento** mais tarde. Se a loja demorar para atualizar, escolha **Já recebi este pacote**. Nenhum desses botões confirma recebimento na loja ou libera pagamento. Compras antigas descobertas já concluídas entram diretamente no histórico.
 - O painel importa os pacotes que reconhece na página de compras. Para uma entrega ausente, abra os detalhes no site, copie a URL HTTPS de rastreio e cole em **Adicionar**. Códigos avulsos de transportadoras não funcionam como links.

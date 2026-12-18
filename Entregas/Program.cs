@@ -19,9 +19,15 @@ class Loja(string id, string nome, string dominio, string inicio)
     public readonly string Id = id, Nome = nome, Domain = dominio, Url = inicio;
     public WebView2? Web;
     public Form? Login;
+    public static bool PublicSite(Uri u) =>
+        u.Scheme == "https" && u.IsDefaultPort && u.UserInfo == "" &&
+        u.HostNameType == UriHostNameType.Dns && !u.IsLoopback &&
+        u.IdnHost.Contains('.') && !Regex.IsMatch(u.IdnHost, @"(?i)\.(local|localhost|internal|lan)\.?$");
     public bool Valid(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != "https" || !u.IsDefaultPort || u.UserInfo != "" || url.Length > 2048) return false;
+        if (Id == "web") return PublicSite(u) &&
+            !Regex.IsMatch(url, @"(?i)(?:^|[/?#&.=])(password|signin|login|sessionid|oauth|signout|logout|access_token|refresh_token|id_token)(?:[/?#&.=]|$)");
         if (!(u.Host == Domain || u.Host.EndsWith("." + Domain, StringComparison.Ordinal))) return false;
         return Regex.IsMatch(u.AbsolutePath, @"(?i)^/(?:post-purchase/my-purchases/|my_purchases/|purchases/|compras|user/purchase|gp/(?:your-account/|css/|aw/|yourstore/)|your-orders|your-account/|progress-tracker|tracking/|order-details|ship-track|shipment/|rastreio/|envios/|delivery/|hz/your-orders)") && !Regex.IsMatch(url, @"(?i)(password|signin|login|sessionid|oauth|signout|logout)");
     }
@@ -36,7 +42,8 @@ partial class Radar : Form
     readonly Loja[] stores = [
        new("ml","Mercado Livre","mercadolivre.com.br","https://myaccount.mercadolivre.com.br/purchases/list/"),
     new("am","Amazon","amazon.com.br","https://www.amazon.com.br/gp/your-account/order-history"),
-    new("sh","Shopee","shopee.com.br","https://shopee.com.br/user/purchase")
+    new("sh","Shopee","shopee.com.br","https://shopee.com.br/user/purchase"),
+    new("web","Outros sites","","")
     ];
     readonly string script;
     bool exit, ready;
@@ -44,7 +51,7 @@ partial class Radar : Form
     {
         Directory.CreateDirectory(dir);
         using var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("Entregas.monitor.js")!);
-        script = "(()=>{" + reader.ReadToEnd() + "\nreturn ler();})()";
+        script = "(()=>{" + reader.ReadToEnd() + "\nreturn ler(";
         Text = "Rota • Minhas entregas"; Size = new(1290, 850); MinimumSize = new(800, 610);
         StartPosition = FormStartPosition.CenterScreen; BackColor = Color.FromArgb(246, 246, 250);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); icon.Icon = Icon; icon.Visible = true;
@@ -97,7 +104,7 @@ partial class Radar : Form
                 case "exit": BeginInvoke(Quit); break;
                 case "notify":
                     var msg = Val("message"); if (msg.Length > 0) icon.ShowBalloonTip(9000, "Rota • " + (s?.Nome ?? "Aviso de teste"), msg[..Math.Min(230, msg.Length)], ToolTipIcon.Info); break;
-                case "login" when s != null: _ = Login(s, Val("url")); break;
+                case "login" when s != null: _ = Login(s, Val("url"), Val("id")); break;
                 case "sync" when s != null: _ = Sync(s, Val("url"), Val("id")); break;
                 case "pause" when s != null: Release(s); StopMap(s); break;
                 case "stopMap" when s != null: StopMap(s, Val("id")); break;

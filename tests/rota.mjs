@@ -26,6 +26,154 @@ const pack = (id = "900001") => ({
   code: id,
   eta: "Chegará hoje antes das 21h",
 });
+test("links de sites independentes usam somente a fila de detalhes", () => {
+  const db = initial(),
+    s = { id: "web", list: 0, due: {}, retry: 0 };
+  assert.equal(nextTask(db, s, 100), null);
+  for (const bad of [
+    "http://example.org",
+    "https://localhost",
+    "https://rota.local",
+    "https://192.168.0.1",
+    "https://[::1]",
+    "https://example.org:8999",
+    "https://user:pass@example.org",
+    "https://example.org/login",
+    "https://example.org/?access_token=xxx",
+  ])
+    assert.equal(urlOK(bad, "web"), false, bad);
+  for (const site of [
+    "https://www.oficialfarma.com.br/sales/order/view/?order_id=1234",
+    "https://transportadora.example/#/AB123",
+    "https://logistica.example/?id=123&token=abc",
+  ]) {
+    assert.ok(urlOK(site, "web"));
+    const p = add(db, "web", site, "");
+    assert.equal(add(db, "web", site, ""), p);
+    assert.equal(nextTask(db, s, 100), p);
+    s.due[p.id] = 200;
+  }
+  assert.equal(db.items.length, 3);
+  assert.equal(nextTask(db, s, 100), null);
+});
+
+test("leitura de detalhes de loja, transportadora e histórico por data", () => {
+  const w = new Window({
+    url: "https://transportadora.example/#/ABC",
+    settings: {
+      enableJavaScriptEvaluation: true,
+      suppressInsecureJavaScriptEnvironmentWarning: true,
+    },
+  });
+  try {
+    const script =
+      "(()=>{" +
+      fs.readFileSync("Entregas/monitor.js", "utf8") +
+      "\nreturn ler(true);})()";
+    const read = (html) => {
+      w.document.body.innerHTML = "<main>" + html + "</main>";
+      for (const el of w.document.querySelectorAll("*"))
+        el.getClientRects = () => [{}];
+      return w.eval(script);
+    };
+    for (const [html, expected] of [
+      ["<div class='order-status'>Em manipulação</div>", "Em preparação"],
+      ["Status do pedido: Faturado", "Em preparação"],
+      ["Objeto entregue ao destinatário", "Entrega concluída"],
+      ["Entregue à transportadora", "Em trânsito"],
+      [
+        "Objeto não entregue - destinatário ausente",
+        "Tentativa de entrega sem sucesso",
+      ],
+      [
+        "<div>Em trânsito</div><div aria-current='step'>Saiu para entrega</div><div>Entregue</div>",
+        "Saiu para entrega",
+      ],
+      [
+        "<div>09/12/2026 10:00 Objeto postado</div><div>10/12/2026 07:00 Saiu para entrega</div>",
+        "Saiu para entrega",
+      ],
+      [
+        "<div>10/12/2026 15:00 Entregue</div><div>10/12/2026 07:00 Saiu para entrega</div>",
+        "Entrega concluída",
+      ],
+      [
+        "Status: Aguardando coleta local",
+        "Status do site · aguardando coleta local",
+      ],
+      ["Out for delivery", "Saiu para entrega"],
+    ])
+      assert.equal(read(html).items[0]?.status, expected, html);
+    assert.equal(
+      read("<div>Em trânsito</div><div>Entregue</div>").state,
+      "unknown",
+    );
+    assert.equal(read("<input type=password>Entrar na conta").state, "login");
+    assert.equal(read("Como rastrear meu pedido?").state, "unknown");
+  } finally {
+    w.close();
+  }
+});
+
+test("Oficial Farma e Loggi distinguem eventos reais de etapas futuras", () => {
+  function read(url, html) {
+    const w = new Window({
+      url,
+      settings: {
+        enableJavaScriptEvaluation: true,
+        suppressInsecureJavaScriptEnvironmentWarning: true,
+      },
+    });
+    try {
+      w.document.body.innerHTML = "<main>" + html + "</main>";
+      for (const el of w.document.querySelectorAll("*"))
+        el.getClientRects = () => [{}];
+      return w.eval(
+        "(()=>{" +
+          fs.readFileSync("Entregas/monitor.js", "utf8") +
+          "\nreturn ler(true);})()",
+      ).items[0];
+    } finally {
+      w.close();
+    }
+  }
+  const loja =
+    "https://www.oficialfarma.com.br/sales/order/view/?order_id=1234";
+  const etapas =
+    "<div>Acompanhe seu pedido</div><div>Previsão de entrega:</div><div>até qua, 06/01/2027</div><ol><li>Em produção<span>2 jan · 11:20</span></li><li>Enviado<span>2 jan · 17:50</span></li><li>Saiu para entrega</li><li>Entregue</li></ol>";
+  const item = read(
+    loja,
+    "<div>Enviado</div><div>Código de Rastreio</div>" + etapas,
+  );
+  assert.equal(item.status, "Enviado");
+  assert.match(item.eta, /06\/01\/2027/);
+  assert.equal(read(loja, etapas).status, "Enviado");
+  assert.equal(
+    read(
+      loja,
+      etapas.replace("Saiu para entrega", "Saiu para entrega 3 jan · 07:00"),
+    ).status,
+    "Saiu para entrega",
+  );
+  const loggi = "https://app.loggi.com/rastreio/teste";
+  const barra =
+    "<p>Pedido criado</p><p>Em preparação</p><p>Saiu para entrega</p><div>Previsão de entrega</div>";
+  const pacote = read(
+    loggi,
+    "<h1>Aguardando envio</h1><h2>Pacote pronto para ser coletado.</h2>" +
+      barra,
+  );
+  assert.equal(pacote.status, "Aguardando envio");
+  assert.equal(pacote.eta, "");
+  assert.equal(read(loggi, barra), undefined);
+  for (const [text, status] of [
+    ["Em trânsito", "Em trânsito"],
+    ["Saiu para entrega", "Saiu para entrega"],
+    ["Entregue", "Entrega concluída"],
+  ])
+    assert.equal(read(loggi, "<h1>" + text + "</h1>" + barra).status, status);
+});
+
 test("lojas e URLs válidas", () => {
   assert.equal(urlOK(url + 12, "ml"), true);
   assert.equal(
@@ -378,6 +526,47 @@ test("painel local, notificações e controles", async () => {
     d.querySelector('[data-id="done"]').click();
     assert.equal(d.querySelectorAll(".row").length, 1);
     assert.match(d.body.textContent, /Recebimento confirmado por você/);
+    d.querySelector('[data-id="stores"]').click();
+    d.querySelector('.storebox [data-a="add"]').click();
+    d.querySelector("#name").value = "Farma";
+    receive({
+      data: {
+        type: "validated",
+        store: "web",
+        url: "https://www.oficialfarma.com.br/",
+      },
+    });
+    assert.equal(
+      messages.at(-1).url,
+      "https://www.oficialfarma.com.br/sales/order/history/",
+    );
+    const tracking = "https://transportadora.example/consulta#123";
+    receive({
+      data: {
+        type: "capture",
+        store: "web",
+        id: "",
+        url: tracking,
+        result: {
+          list: false,
+          items: [{ url: tracking, status: "Em trânsito" }],
+        },
+      },
+    });
+    receive({ data: { type: "closed", store: "web" } });
+    assert.match(d.body.textContent, /Farma/);
+    assert.match(d.body.textContent, /transportadora.example/);
+    const parcel = JSON.parse(w.localStorage.getItem("rota-v2")).items.find(
+      (p) => p.store === "web",
+    );
+    assert.equal(parcel.status, "Em trânsito");
+    assert.equal(parcel.url, tracking);
+    receive({
+      data: { type: "result", store: "web", state: "login", id: parcel.id },
+    });
+    assert.match(d.querySelector(".warning").textContent, /Entre no site/);
+    click("official");
+    assert.equal(messages.at(-1).url, tracking);
   } finally {
     await w.happyDOM.abort();
     w.close();

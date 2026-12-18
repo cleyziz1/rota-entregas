@@ -185,6 +185,10 @@ function toast(t) {
   toastTimer = setTimeout(() => (el.className = ""), 3500);
 }
 const current = () => db.items.find((p) => p.id === selected);
+const siteName = (p) =>
+  p.store === "web"
+    ? new URL(p.url).hostname.replace(/^www\./, "")
+    : stores[p.store];
 const paused = (id) => db.paused.includes(id);
 function poll() {
   let expired = false;
@@ -222,7 +226,7 @@ function ask(p) {
     '<div class="receipt">' +
       logo(p.store) +
       "<div><small>" +
-      stores[p.store] +
+      esc(siteName(p)) +
       "</small><strong>" +
       esc(p.alias || p.title) +
       '</strong></div></div><p>Ao confirmar, o pacote vai para Finalizadas somente no Rota. Nada será enviado à loja.</p><div class="actions">' +
@@ -260,15 +264,19 @@ function connections() {
             'data-id="' + s.id + '"',
           ) +
           "</div><p>" +
-          explain(s) +
+          (s.id === "web"
+            ? "Cole a página inicial da loja ou um link direto da transportadora. Abra um pedido e escolha “Usar esta página” para acompanhá-lo."
+            : explain(s)) +
           '</p><div class="actions">' +
-          button(
-            "login",
-            s.state === "ok" ? "Ver pedidos" : "Conectar conta",
-            "ExternalLink",
-            "dark",
-            'data-id="' + s.id + '"',
-          ) +
+          (s.id === "web"
+            ? button("add", "Adicionar site", "Link2", "dark")
+            : button(
+                "login",
+                s.state === "ok" ? "Ver pedidos" : "Conectar conta",
+                "ExternalLink",
+                "dark",
+                'data-id="' + s.id + '"',
+              )) +
           (paused(s.id)
             ? ""
             : button(
@@ -511,9 +519,17 @@ document.addEventListener("click", (e) => {
     case "login":
     case "official": {
       const store = id || p.store;
+      if (store === "web" && source(store).connecting) {
+        toast("Termine a conexão aberta primeiro.");
+        return;
+      }
       source(store).connecting = true;
       db.paused = db.paused.filter((i) => i !== store);
-      send("login", { store, url: a === "official" ? p.url || "" : "" });
+      send("login", {
+        store,
+        id: p?.id || "",
+        url: a === "official" ? p.url || "" : "",
+      });
       break;
     }
     case "shop":
@@ -564,7 +580,7 @@ document.addEventListener("click", (e) => {
     case "add":
       modal(
         "Adicionar entrega",
-        '<p>Na página do pedido, copie o link de rastreio do Mercado Livre, Amazon Brasil ou Shopee.</p><form id="new"><label>Link do rastreio<input type="url" id="url" maxlength="2048" required placeholder="https://…" autofocus></label><label>Apelido (opcional)<input id="name" maxlength="85" placeholder="Ex. Fone de ouvido"></label><p id="feedback" role="alert"></p><button class="primary">' +
+        '<p>Cole o link HTTPS do pedido ou da transportadora. Com a página inicial, entre na conta, abra um pedido e clique em “Usar esta página”.</p><form id="new"><label>Site ou link de rastreio<input type="url" id="url" maxlength="2048" required placeholder="https://…" autofocus></label><label>Apelido (opcional)<input id="name" maxlength="85" placeholder="Ex. Fone de ouvido"></label><p id="feedback" role="alert"></p><button class="primary">' +
           I("Plus", 17) +
           "Acompanhar pacote</button></form>",
       );
@@ -608,9 +624,27 @@ function receive({ data: m }) {
     return;
   }
   if (m.type === "closed") {
+    s.alias = "";
     s.connecting = false;
     refresh(m.store);
     render();
+    return;
+  }
+  if (m.type === "capture" && s?.id === "web" && urlOK(m.url, "web")) {
+    const existing = db.items.find((p) => p.store === "web" && p.id === m.id);
+    const duplicate = db.items.find(
+      (p) => p.store === "web" && p.url === m.url,
+    );
+    const p = duplicate || existing || add(db, "web", m.url, s.alias);
+    if (p.url !== m.url && p.title.startsWith("Pacote ·"))
+      p.title = "Pacote · " + new URL(m.url).hostname;
+    p.url = m.url;
+    p.archived = false;
+    selected = p.id;
+    page = finished(p) ? "done" : "active";
+    filter = query = "";
+    receive({ data: { ...m, type: "view", state: "ok" } });
+    toast("Página de rastreio salva");
     return;
   }
   if (m.type === "validated") {
@@ -618,12 +652,44 @@ function receive({ data: m }) {
     if (
       !s ||
       !urlOK(m.url, s.id) ||
-      /\/(purchase|purchases\/list|order-history|your-orders|compras)\/?$/.test(
-        new URL(m.url).pathname,
-      )
+      (s.id !== "web" &&
+        /\/(purchase|purchases\/list|order-history|your-orders|compras)\/?$/.test(
+          new URL(m.url).pathname,
+        ))
     ) {
       $("#feedback").textContent =
-        "Cole o link da página de rastreio de um pacote da Amazon Brasil, Mercado Livre ou Shopee.";
+        "Cole um endereço HTTPS público da loja ou transportadora, sem dados de login.";
+      return;
+    }
+    const target = new URL(m.url);
+    if (
+      s.id === "web" &&
+      ["/", "/sales/order/history/", "/sales/order/history"].includes(
+        target.pathname,
+      ) &&
+      !target.search &&
+      !target.hash
+    ) {
+      if (s.connecting) {
+        $("#feedback").textContent = "Termine a conexão aberta primeiro.";
+        return;
+      }
+      s.alias = $("#name").value.trim();
+      s.connecting = true;
+      db.paused = db.paused.filter((id) => id !== s.id);
+      $("#modal").close();
+      const official = [
+        "www.oficialfarma.com.br",
+        "oficialfarma.com.br",
+      ].includes(target.hostname);
+      send("login", {
+        store: "web",
+        url: official
+          ? "https://www.oficialfarma.com.br/sales/order/history/"
+          : target.href,
+      });
+      save();
+      render();
       return;
     }
     const p = add(db, s.id, m.url, $("#name").value.trim());
@@ -745,7 +811,8 @@ function receive({ data: m }) {
   } else {
     const reason = m.state === "ok" ? "unknown" : m.state;
     if (detail) {
-      detail.error = "";
+      detail.error = s.id === "web" ? reason : "";
+      if (s.id === "web") s.state = reason;
       s.due[m.id] = now + (detail.probe ? 3600000 : 90000);
     }
     if (detail && reason === "login") s.list = now;
@@ -798,11 +865,13 @@ const logo = (id) =>
   '<span class="shop ' +
   id +
   '">' +
-  (id === "am"
-    ? '<b>a</b><svg viewBox="0 0 25 7"><path d="M1 1Q12 9 23 1" fill="none" stroke="#ffa62b" stroke-width="2"/></svg>'
-    : id === "sh"
-      ? I("ShoppingBag", 20)
-      : '<svg viewBox="0 0 38 30"><ellipse cx="19" cy="15" rx="17" ry="11" stroke="#282d53" fill="white" stroke-width="1.6"/><path d="M3 11L13 12 20 9 27 12 35 11M5 18l6-3 10 7 10-6 3 1M14 12q-6 5 2 4l4-2 8 5M10 18l3-2m0 5 3-3m0 4 2-2" fill="none" stroke="#282d53" stroke-width="1.5"/></svg>') +
+  (id === "web"
+    ? I("Link2", 20)
+    : id === "am"
+      ? '<b>a</b><svg viewBox="0 0 25 7"><path d="M1 1Q12 9 23 1" fill="none" stroke="#ffa62b" stroke-width="2"/></svg>'
+      : id === "sh"
+        ? I("ShoppingBag", 20)
+        : '<svg viewBox="0 0 38 30"><ellipse cx="19" cy="15" rx="17" ry="11" stroke="#282d53" fill="white" stroke-width="1.6"/><path d="M3 11L13 12 20 9 27 12 35 11M5 18l6-3 10 7 10-6 3 1M14 12q-6 5 2 4l4-2 8 5M10 18l3-2m0 5 3-3m0 4 2-2" fill="none" stroke="#282d53" stroke-width="1.5"/></svg>') +
   "</span>";
 const button = (action, title, icon, cls = "", more = "") =>
   '<button class="' +
@@ -934,7 +1003,7 @@ function list() {
       (p) =>
         counts(p) === page &&
         (!filter || p.store === filter) &&
-        [p.alias, p.title, p.code, stores[p.store], p.status]
+        [p.alias, p.title, p.code, siteName(p), p.status]
           .join(" ")
           .toLowerCase()
           .includes(query.toLowerCase()),
@@ -951,7 +1020,7 @@ function list() {
     .map((id) =>
       button(
         "filter",
-        { ml: "Mercado Livre", am: "Amazon", sh: "Shopee" }[id] || "Todas",
+        stores[id] || "Todas",
         null,
         id === filter ? "tab active" : "tab",
         'data-id="' + id + '"',
@@ -978,7 +1047,7 @@ function list() {
           '"><div class="line">' +
           logo(p.store) +
           '<div class="text"><small>' +
-          stores[p.store] +
+          esc(siteName(p)) +
           (p.code ? " · …" + esc(p.code.slice(-5)) : "") +
           "</small><strong>" +
           esc(p.alias || p.title) +
@@ -1052,14 +1121,22 @@ function detail(p) {
     ? ""
     : paused(p.store)
       ? "Monitoramento pausado"
-      : ["login", "error"].includes(s.state)
-        ? statusOf(s)
-        : "";
+      : p.store === "web"
+        ? p.error === "login"
+          ? "Entre no site para consultar o pedido."
+          : p.error === "error"
+            ? "Não foi possível abrir o link."
+            : p.error
+              ? "Status não identificado. Abra o rastreio de um pacote e clique em “Usar esta página”."
+              : ""
+        : ["login", "error"].includes(s.state)
+          ? statusOf(s)
+          : "";
   return (
     '<article class="card detail"><div class="line head">' +
     logo(p.store) +
     '<div class="text"><small>' +
-    stores[p.store] +
+    esc(siteName(p)) +
     (p.code ? " · Pacote " + esc(p.code) : "") +
     '</small><h2 title="' +
     esc(p.title) +
@@ -1077,7 +1154,15 @@ function detail(p) {
       ? '<div class="warning">' +
         I("AlertCircle", 16) +
         esc(warning) +
-        button("shop", "Ver conexão", null, "link", 'data-id="' + s.id + '"') +
+        (p.store === "web" && !paused(p.store)
+          ? button("official", "Abrir site", null, "link")
+          : button(
+              "shop",
+              "Ver conexão",
+              null,
+              "link",
+              'data-id="' + s.id + '"',
+            )) +
         "</div>"
       : "") +
     (pending(p)
@@ -1150,7 +1235,7 @@ function detail(p) {
     '<div class="line historyHead"><strong>Histórico</strong>' +
     button(
       "official",
-      p.url ? "Ver na loja" : "Meus pedidos",
+      p.store === "web" ? "Abrir site" : p.url ? "Ver na loja" : "Meus pedidos",
       "ArrowUpRight",
       "link",
     ) +
@@ -1179,9 +1264,14 @@ function stage(p) {
     ? 3
     : route(p) || p.status === "Pronta para retirada"
       ? 2
-      : p.status === "Em trânsito"
+      : ["Em trânsito", "Enviado"].includes(p.status)
         ? 1
-        : p.status === "Em preparação"
+        : [
+              "Em preparação",
+              "Aguardando envio",
+              "Pedido realizado",
+              "Em produção",
+            ].includes(p.status)
           ? 0
           : -1;
 }

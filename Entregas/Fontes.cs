@@ -37,6 +37,10 @@ partial class Radar
     {
         await w.EnsureCoreWebView2Async();
         var c = w.CoreWebView2;
+        c.NavigationStarting += (_, e) =>
+        {
+            if (e.Uri != "about:blank" && (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || !Loja.PublicSite(uri))) e.Cancel = true;
+        };
         c.Settings.IsPasswordAutosaveEnabled = false; c.Settings.IsWebMessageEnabled = false;
         c.Settings.AreHostObjectsAllowed = false; c.Settings.IsGeneralAutofillEnabled = false;
     }
@@ -65,10 +69,12 @@ partial class Radar
             catch { /* Navigation can replace the document between reads. */ }
         }
     }
-    async Task Login(Loja s, string url)
+    async Task Login(Loja s, string url, string id)
     {
+        bool custom = s.Id == "web";
+        if (custom && !s.Valid(url)) { Send(new { type = "closed", store = s.Id }); return; }
         if (s.Login != null) { s.Login.Activate(); return; }
-        var f = new Form() { Text = s.Nome + " • Conexão segura", Size = new(1060, 790), StartPosition = FormStartPosition.CenterParent, Icon = Icon };
+        var f = new Form() { Text = s.Nome + " • Rota", Size = new(1060, 790), StartPosition = FormStartPosition.CenterParent, Icon = Icon };
         s.Login = f;
         var top = new FlowLayoutPanel() { Dock = DockStyle.Top, AutoSize = true, BackColor = Color.FromArgb(32, 34, 58), Padding = new Padding(7), Font = new Font("Segoe UI", 10) };
         Button ActionButton(string title, bool primary)
@@ -90,26 +96,52 @@ partial class Radar
             return b;
         }
         var btn = ActionButton("Voltar e sincronizar", true);
-        var retry = ActionButton("Meus pedidos", false);
+        var retry = ActionButton(custom ? "Link original" : "Meus pedidos", false);
         var label = new Label() { Text = "Aguarde…", AutoSize = true, ForeColor = Color.White, Padding = new Padding(6, 9, 2, 0) };
         top.Controls.AddRange([btn, retry, label]);
         var w = Browser(); w.Dock = DockStyle.Fill;
         f.Controls.Add(w); f.Controls.Add(top);
         btn.Click += (_, _) => f.Close();
-        retry.Click += (_, _) => w.Source = new Uri(s.Url);
+        retry.Click += (_, _) => w.Source = new Uri(custom ? url : s.Url);
+        void AddCapture(WebView2 page, FlowLayoutPanel bar, Label feedback)
+        {
+            var use = ActionButton("Usar esta página", false);
+            bar.Controls.Add(use);
+            use.Click += async (_, _) =>
+            {
+                var current = page.Source?.AbsoluteUri;
+                if (current == null || !s.Valid(current)) { feedback.Text = "Abra o rastreio após entrar."; return; }
+                try
+                {
+                    var result = await Read(page, s);
+                    if (page.IsDisposed || page.Source?.AbsoluteUri != current) return;
+                    if (result?.GetProperty("state").GetString() != "ok") { feedback.Text = "Abra o status de um pacote."; return; }
+                    Send(new { type = "capture", store = s.Id, id, url = current, result });
+                    f.Close();
+                }
+                catch { if (!page.IsDisposed) feedback.Text = "Tente novamente."; }
+            };
+        }
+        if (custom) AddCapture(w, top, label);
         f.FormClosed += (_, _) => { s.Login = null; Send(new { type = "closed", store = s.Id }); };
         f.Show(this);
         try
         {
-            await Init(w); Popups(w, f, 0);
-            w.SourceChanged += (_, _) => label.Text = w.Source?.Host;
+            await Init(w);
+            if (custom)
+            {
+                w.CoreWebView2.DownloadStarting += (_, e) => e.Cancel = true;
+                w.CoreWebView2.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+            }
+            Popups(w, f, 0, custom ? AddCapture : null);
+            w.SourceChanged += (_, _) => { label.Text = w.Source?.Host; f.Text = w.Source?.Host + " • Rota"; };
             w.NavigationCompleted += async (_, e) =>
             {
                 try
                 {
-                    if (!e.IsSuccess) { label.Text = "Falha na conexão. Tente Meus pedidos."; return; }
+                    if (!e.IsSuccess) { label.Text = "Falha na conexão. Tente novamente."; return; }
                     await Task.Delay(4500);
-                    if (w.IsDisposed) return; if (w.Source == null || w.Source.Scheme == "about") { label.Text = "Página vazia. Se terminou o login, clique em Meus pedidos."; return; }
+                    if (w.IsDisposed || custom) return; if (w.Source == null || w.Source.Scheme == "about") { label.Text = "Página vazia. Se terminou o login, clique em Meus pedidos."; return; }
                     if (!s.Valid(w.Source.AbsoluteUri)) return;
                     var r = await Read(w, s);
                     if (r?.GetProperty("state").GetString() == "ok")
@@ -120,11 +152,11 @@ partial class Radar
                 catch { }
             };
             w.Source = new Uri(s.Valid(url) ? url : s.Url);
-            _ = FollowOpenPage(s, w);
+            if (!custom) _ = FollowOpenPage(s, w);
         }
         catch (Exception ex) { if (!f.IsDisposed) label.Text = ex.Message; }
     }
-    void Popups(WebView2 w, Form parent, int depth)
+    void Popups(WebView2 w, Form parent, int depth, Action<WebView2, FlowLayoutPanel, Label>? capture)
     {
         w.CoreWebView2.NewWindowRequested += async (_, e) =>
         {
@@ -134,7 +166,15 @@ partial class Radar
             try
             {
                 var child = Browser(); child.Dock = DockStyle.Fill; f.Controls.Add(child); f.Show(parent);
-                await Init(child); Popups(child, f, depth + 1);
+                if (capture != null)
+                {
+                    var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+                    var feedback = new Label { AutoSize = true };
+                    capture(child, bar, feedback);
+                    bar.Controls.Add(feedback);
+                    f.Controls.Add(bar);
+                }
+                await Init(child); Popups(child, f, depth + 1, capture);
                 child.SourceChanged += (_, _) => f.Text = "Autenticação • " + child.Source?.Host;
                 child.CoreWebView2.WindowCloseRequested += (_, _) => f.Close();
                 e.NewWindow = child.CoreWebView2;
@@ -146,7 +186,7 @@ partial class Radar
     {
         var u = w.Source;
         if (!s.Valid(u.AbsoluteUri)) return null;
-        var json = await w.ExecuteScriptAsync(script).WaitAsync(TimeSpan.FromSeconds(6));
+        var json = await w.ExecuteScriptAsync(script + (s.Id == "web" ? "true" : "false") + ");})()").WaitAsync(TimeSpan.FromSeconds(6));
         if (w.IsDisposed || w.Source != u || json == "null") return null;
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.Clone();
@@ -187,7 +227,7 @@ partial class Radar
         string state = "error"; JsonElement? result = null; string? image = null;
         try
         {
-            if (id != "" && !s.Valid(url)) { state = "unknown"; return; }
+            if ((id != "" || s.Id == "web") && !s.Valid(url)) { state = "unknown"; return; }
             var target = s.Valid(url) ? url : s.Url;
             if (s.Web == null)
             {
