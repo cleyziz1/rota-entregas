@@ -194,9 +194,16 @@ partial class Radar
     async Task Navigate(WebView2 w, string url)
     {
         var t = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool waitingForSite = false;
         void End(object? _, CoreWebView2NavigationCompletedEventArgs e)
         {
             if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+            // Loggi may show an intermediate verification page, then navigate again.
+            if (w.Source?.Host == "app.loggi.com" && (e.HttpStatusCode is 403 or 503))
+            {
+                waitingForSite = true;
+                return;
+            }
             t.TrySetResult(e.IsSuccess && e.HttpStatusCode < 400);
         }
         w.NavigationCompleted += End;
@@ -205,6 +212,7 @@ partial class Radar
             w.CoreWebView2.Navigate(url);
             if (!await t.Task.WaitAsync(TimeSpan.FromSeconds(26))) throw new IOException("navigation");
         }
+        catch (TimeoutException) when (waitingForSite) { throw new UnauthorizedAccessException(); }
         finally { if (!w.IsDisposed) w.NavigationCompleted -= End; }
     }
     async Task<string?> MapImage(WebView2 w, JsonElement box)
@@ -253,6 +261,8 @@ partial class Radar
                 result = await Read(w, s);
                 state = result?.GetProperty("state").GetString() ?? "blank";
                 if (state == "ok" && delay == 1900 && s.Id != "sh" && result is JsonElement ready && !ready.GetProperty("list").GetBoolean() && ready.GetProperty("items").EnumerateArray().Any(a => a.GetProperty("status").GetString() is "Saiu para entrega" or "Entrega prevista para hoje" && !a.TryGetProperty("driver", out _))) continue;
+                // Shopee renders the tracking events after the order status.
+                if (state == "ok" && delay != 3200 && s.Id == "sh" && id != "" && result is JsonElement order && !order.GetProperty("list").GetBoolean() && order.GetProperty("items").EnumerateArray().Any(a => a.GetProperty("status").GetString() is not ("Entrega concluída" or "Cancelada") && a.GetProperty("trail").GetArrayLength() == 0)) continue;
                 if (state is "ok" or "login") break;
             }
             if (state == "ok" && id != "" && s.Id != "sh" && result is JsonElement r && !r.GetProperty("list").GetBoolean())
@@ -264,6 +274,7 @@ partial class Radar
                 }
             }
         }
+        catch (UnauthorizedAccessException) { state = "login"; }
         catch { state = "error"; }
         finally
         {

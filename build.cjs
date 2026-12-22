@@ -11,6 +11,7 @@ for (const [src, dst] of [
     "@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2",
     "manrope.woff2",
   ],
+  ["../ui/Municipios.txt", "Municipios.txt"],
   ["leaflet/LICENSE", "Leaflet.txt"],
   ["lucide/LICENSE", "Lucide.txt"],
   ["@fontsource-variable/manrope/LICENSE", "Manrope.txt"],

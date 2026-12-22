@@ -490,6 +490,128 @@ function statusWeb(el, lines, vis) {
     ""
   );
 }
+// Only follow an unambiguous, visible tracking link on the order itself.
+function carrierLink(el, vis) {
+  const links = new Set();
+  for (const a of el.querySelectorAll("a[href]")) {
+    if (
+      !vis(a) ||
+      a.closest("nav,header,footer") ||
+      a.protocol !== "https:" ||
+      !a.hostname ||
+      a.hostname === location.hostname ||
+      a.username ||
+      a.password ||
+      a.port
+    )
+      continue;
+    const label = normal(
+      [a.innerText, a.title, a.getAttribute("aria-label")].join(" "),
+    );
+    const url = new URL(a.href);
+    const loggi =
+      a.hostname === "app.loggi.com" &&
+      /^\/rastreador\/[\w-]{5,}\/?$/i.test(url.pathname);
+    if (
+      !loggi &&
+      !/rastre|acompanh(?:e|ar) (?:sua |seu |a |o )?(?:entrega|envio|pacote|pedido)|track (?:package|shipment|order)/.test(
+        label,
+      ) &&
+      !/\/(?:rastre(?:io|ar|ador|amento)|tracking|track)(?:[/?#]|$)/i.test(
+        url.pathname + url.search + url.hash,
+      )
+    )
+      continue;
+    if (
+      !loggi &&
+      !/\d{3}|[a-z0-9_-]{12,}/i.test(
+        (url.pathname.split("/").filter(Boolean).at(-1) || "") +
+          url.search +
+          url.hash,
+      )
+    )
+      continue;
+    if (
+      /\/(?:delete|cancel|unsubscribe|remove|logout|confirm)(?:[/?#]|$)/i.test(
+        a.href,
+      )
+    )
+      continue;
+    links.add(a.href);
+  }
+  return links.size === 1 ? [...links][0] : "";
+}
+// Tracking events that name a place, newest first. Address blocks are skipped.
+function trajeto(text) {
+  const months = "jan fev mar abr mai jun jul ago set out nov dez".split(" ");
+  const when = (line) => {
+    const time = line.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+    const h = time ? +time[1] : 0,
+      min = time ? +time[2] : 0;
+    let m = line.match(/\b(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})\b/);
+    if (m)
+      return +new Date(
+        m[3].length === 2 ? 2000 + +m[3] : +m[3],
+        m[2] - 1,
+        +m[1],
+        h,
+        min,
+      );
+    m = normal(line).match(
+      /\b(\d{1,2})(?: de)? (jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-z]*\.?(?:,? (?:de )?(\d{4}))?/,
+    );
+    if (!m) return 0;
+    const d = new Date(
+      +(m[3] || new Date().getFullYear()),
+      months.indexOf(m[2]),
+      +m[1],
+      h,
+      min,
+    );
+    if (!m[3] && d - Date.now() > 86400000) d.setFullYear(d.getFullYear() - 1);
+    return +d;
+  };
+  const event =
+    /centro (?:de |log|inter)|distribuic|triagem|unidade|\bhub\b|\bsoc\b|agencia|\bchegou\b|\bsaiu\b|transito|transfer|coletad|postad|encaminhad|recebid[oa] (?:em|no|na|pel)|a caminho|em rota/;
+  const skip =
+    /\b\d{5}-?\d{3}\b|endereco|\b(?:rua|avenida|av|travessa|rodovia|bairro|apto|cep|complemento|cnpj)\b|previs|estimad|\bsera\b|devolu|\?/;
+  const place =
+    /(?:^|[^A-Za-zÀ-ú])(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)(?![A-Za-zÀ-ú])|(?:em|de|do|da|no|na|para|hub|-|,|:)\s+[A-ZÀ-Ú]/;
+  const rows = text
+    .split(/\n/)
+    .map((t) => t.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .map((line) => {
+      const t = normal(line);
+      return {
+        line,
+        at: when(line),
+        event:
+          line.length < 220 &&
+          event.test(t) &&
+          !skip.test(t) &&
+          place.test(line),
+      };
+    });
+  const first = rows.findIndex((r) => r.event);
+  if (first < 0) return [];
+  const before = rows
+    .slice(Math.max(0, first - 3), first)
+    .some((r) => r.at && !r.event && r.line.length < 45);
+  const out = [];
+  let date = 0;
+  for (const [i, r] of rows.entries()) {
+    if (r.at && !r.event && r.line.length < 45) date = r.at;
+    if (!r.event) continue;
+    const next = rows.slice(i + 1, i + 4).find((x) => x.at || x.event);
+    const at = r.at || (before ? date : next && !next.event ? next.at : 0);
+    out.push({ text: r.line, at });
+  }
+  const dated = out.filter((e) => e.at);
+  if (dated.length > 1 && dated[0].at < dated.at(-1).at) out.reverse();
+  if (dated.length === out.length) out.sort((a, b) => b.at - a.at);
+  return out.slice(0, 30);
+}
 function ler(web = false) {
   const host = location.hostname,
     path = location.pathname;
@@ -704,6 +826,8 @@ function ler(web = false) {
         .find((t) => t.startsWith("Está perto"));
       if (near) status = near;
     }
+    const carrier = !list ? carrierLink(el, vis) : "";
+    if (web && !status && carrier) status = "Rastreio disponível";
     if (!status && map && (!web || geo.driver)) status = "Em trânsito";
     const historical = Boolean(
       ml &&
@@ -733,11 +857,13 @@ function ler(web = false) {
       continue;
     const box = map?.getBoundingClientRect?.();
     items.push({
+      carrier,
       title: web ? "" : title,
       code: web ? "" : code,
       url: url || "",
       status,
       historical,
+      trail: list ? [] : trajeto(el.innerText),
       eta: eta.split(/palavra.chave|código|senha|endereço/i)[0].trim(),
       ...geo,
       box:
@@ -780,6 +906,7 @@ if (typeof document === "undefined")
     localizar,
     distancia,
     ler,
+    trajeto,
     projetar,
     mapaML,
   };

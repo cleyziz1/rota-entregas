@@ -565,6 +565,52 @@ select {
 .head h2 {
   font-size: 17px;
 }
+.feeds {
+  margin: 0 20px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #faf9ff;
+}
+.feed {
+  padding: 10px 12px;
+  gap: 8px;
+}
+.feed + .feed {
+  border-top: 1px solid var(--line);
+}
+.feed > svg {
+  color: #6755ae;
+  flex: none;
+}
+.feed strong,
+.feed small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.feed strong {
+  font-size: 13px;
+  margin-top: 3px;
+}
+.feed small {
+  font-size: 11px;
+}
+.feed .square {
+  width: 32px;
+  height: 32px;
+  color: #544582;
+}
+.feed [data-a="remove-feed"]:hover {
+  color: #b13215;
+  background: #fff0ed;
+}
+@media (max-width: 1030px) {
+  .feed > small {
+    display: none;
+  }
+  .feeds {
+    margin: 0 12px 12px;
+  }
+}
 .info {
   padding: 21px 25px;
 }
@@ -998,4 +1044,58 @@ dialog .primary {
   .source {
     font-size: 0;
   }
+}
+
+.alertSteps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1.4;
+}
+.alertSteps .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.steps small {
+  font-size: 10px;
+  font-weight: 600;
+  color: #696778;
+}
+
+.where {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  margin: 14px 0;
+  padding: 12px 15px;
+  border-radius: 14px;
+  background: #f2f0fa;
+}
+.where > svg {
+  color: #ca421e;
+  flex: none;
+}
+.where strong {
+  display: block;
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.truck svg {
+  display: block;
+  width: 58px;
+  height: 40px;
+  filter: drop-shadow(0 2px 3px #20183b40);
+}
+.placeTip {
+  border: 0;
+  border-radius: 9px;
+  background: #302755;
+  color: #fff;
+  font-weight: 800;
+  padding: 4px 9px;
+}
+.placeTip:before {
+  border-top-color: #302755 !important;
 }

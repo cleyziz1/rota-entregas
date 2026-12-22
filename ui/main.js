@@ -49,6 +49,12 @@ import {
 import L from "leaflet";
 import {
   stores,
+  feeds,
+  owner,
+  summary,
+  attachCarrier,
+  removeFeed,
+  trackingKey,
   initial,
   urlOK,
   update,
@@ -62,7 +68,10 @@ import {
   expireRoute,
   near,
   route,
+  steps,
+  reached,
 } from "./model.mjs";
+import { setTrail, lastPlace, placeName } from "./lugares.mjs";
 const $ = (s) => document.querySelector(s),
   bridge = window.chrome?.webview;
 const icons = {
@@ -176,7 +185,11 @@ let page = "active",
   motion = 0,
   markers = [],
   line,
-  pan = false;
+  dots,
+  trailDrawn = "",
+  pan = false,
+  version = "",
+  newVersion = "";
 function toast(t) {
   const el = $("#toast");
   el.textContent = t;
@@ -192,7 +205,7 @@ const siteName = (p) =>
 const paused = (id) => db.paused.includes(id);
 function poll() {
   let expired = false;
-  for (const p of db.items)
+  for (const p of db.items.flatMap(feeds))
     if (expireRoute(p)) {
       geo.delete(p.id);
       expired = true;
@@ -204,7 +217,7 @@ function poll() {
   for (const [id, g] of geo)
     if (Date.now() - g.at >= 120000) {
       geo.delete(id);
-      if (selected === id) render();
+      if (selected === owner(db, id)?.id) render();
     }
   let room = 2 - sources.filter((s) => s.busy).length;
   for (const s of sources) {
@@ -237,11 +250,13 @@ function ask(p) {
 }
 function promptNext() {
   if (document.hidden || $("#modal").open) return;
-  const p = db.items.find((p) => pending(p) && !p.archived && !p.asked);
+  const p = db.items.find(
+    (p) => pending(summary(p)) && !p.archived && !p.asked,
+  );
   if (p) {
     p.asked = true;
     save();
-    ask(p);
+    ask(summary(p));
   }
 }
 function connections() {
@@ -328,13 +343,32 @@ function settings() {
     row(
       "Bell",
       "Notificações no Windows",
-      "Mudanças de status, previsão e proximidade.",
+      "Um aviso por etapa de cada pacote, sem repetir.",
       button(
         "alerts",
         db.alerts ? "Ativadas" : "Desativadas",
         db.alerts ? "Bell" : "BellOff",
         "outline",
       ),
+    ) +
+    row(
+      "SlidersHorizontal",
+      "Etapas que avisam",
+      "Clique para ligar ou desligar cada etapa.",
+      '<div class="alertSteps">' +
+        Object.entries(steps)
+          .map(([key, step]) => {
+            const on = !db.muted.includes(key);
+            return button(
+              "mute",
+              step.label,
+              on ? "Check" : "BellOff",
+              on ? "tab active" : "tab",
+              'data-id="' + key + '" aria-pressed="' + on + '"',
+            );
+          })
+          .join("") +
+        "</div>",
     ) +
     row(
       "LocateFixed",
@@ -362,9 +396,18 @@ function settings() {
       button("test", "Testar", "Bell", "outline"),
     ) +
     row(
+      "RefreshCw",
+      "Atualização do Rota",
+      (version ? "Versão " + esc(version) + ". " : "") +
+        "O Rota baixa e instala versões novas sozinho quando está na bandeja.",
+      newVersion
+        ? button("applyUpdate", "Atualizar agora", "RefreshCw", "dark")
+        : button("checkUpdate", "Verificar", "RefreshCw", "outline"),
+    ) +
+    row(
       "ShieldCheck",
       "Dados neste PC",
-      "Histórico e links são salvos localmente. A posição fica na memória por até dois minutos. O mapa interativo carrega imagens do OpenStreetMap.",
+      "Histórico, links e cidades por onde o pacote passou são salvos localmente. A posição exata fica na memória por até dois minutos. O mapa interativo carrega imagens do OpenStreetMap.",
       "",
     ) +
     row(
@@ -404,7 +447,7 @@ function render() {
     $("#search").setSelectionRange(pos, pos);
   }
   $("main").scrollTop = scroll;
-  if (retained && $("#map") && mapKey === selected)
+  if (retained && $("#map") && mapKey === mapId(current()))
     $("#map").replaceWith(retained);
   else if (map) {
     map.remove();
@@ -460,7 +503,7 @@ document.addEventListener("click", (e) => {
     s = source(id);
   switch (a) {
     case "received":
-      ask(p);
+      ask(summary(p));
       return;
     case "later":
       $("#modal").close();
@@ -471,8 +514,10 @@ document.addEventListener("click", (e) => {
       const target = db.items.find((item) => item.id === id);
       if (!target) return;
       confirmDelivery(target);
-      geo.delete(id);
-      send("stopMap", { store: target.store, id });
+      for (const x of feeds(target)) {
+        geo.delete(x.id);
+        send("stopMap", { store: x.store, id: x.id });
+      }
       $("#modal").close();
       toast("Recebimento confirmado. Pacote em Finalizadas.");
       break;
@@ -516,9 +561,39 @@ document.addEventListener("click", (e) => {
         send("pause", { store: id });
       }
       break;
+    case "remove-feed": {
+      const x = feeds(p).find((x) => x.id === id);
+      if (!x) return;
+      modal(
+        "Remover este site?",
+        "<p>O Rota vai parar de consultar <strong>" +
+          esc(siteName(x)) +
+          "</strong> e mover esse registro para o Arquivo. " +
+          (p.carrier ? "O outro site continuará no pacote. " : "") +
+          'Você pode restaurá-lo depois. O pedido na loja não muda.</p><div class="actions">' +
+          button("close", "Cancelar", null, "outline") +
+          button("detach", "Remover", "X", "dark", 'data-id="' + id + '"') +
+          "</div>",
+      );
+      return;
+    }
+    case "detach": {
+      const root = owner(db, id);
+      if (!root) return;
+      const x = feeds(root).find((x) => x.id === id);
+      const remaining = removeFeed(db, root, id);
+      geo.delete(id);
+      send("stopMap", { store: x.store, id });
+      selected = remaining?.id || "";
+      $("#modal").close();
+      toast("Site removido do acompanhamento");
+      break;
+    }
     case "login":
     case "official": {
-      const store = id || p.store;
+      const x =
+        a === "official" ? feeds(p).find((x) => x.id === id) || p : null;
+      const store = x?.store || id;
       if (store === "web" && source(store).connecting) {
         toast("Termine a conexão aberta primeiro.");
         return;
@@ -527,8 +602,8 @@ document.addEventListener("click", (e) => {
       db.paused = db.paused.filter((i) => i !== store);
       send("login", {
         store,
-        id: p?.id || "",
-        url: a === "official" ? p.url || "" : "",
+        id: x?.id || "",
+        url: x?.url || "",
       });
       break;
     }
@@ -550,14 +625,32 @@ document.addEventListener("click", (e) => {
       db.alerts = !db.alerts;
       toast(db.alerts ? "Avisos ativados" : "Avisos silenciados");
       break;
+    case "checkUpdate":
+      send(a);
+      toast("Procurando atualização");
+      return;
+    case "applyUpdate":
+      save();
+      send(a);
+      toast("Atualizando o Rota…");
+      return;
+    case "mute":
+      db.muted = db.muted.includes(id)
+        ? db.muted.filter((key) => key !== id)
+        : [...db.muted, id];
+      break;
     case "archive":
       p.archived = !p.archived;
-      if (p.archived) {
-        geo.delete(p.id);
-        send("stopMap", { store: p.store, id: p.id });
-      }
+      if (p.archived)
+        for (const x of feeds(p)) {
+          geo.delete(x.id);
+          send("stopMap", { store: x.store, id: x.id });
+        }
       toast(p.archived ? "Pacote arquivado" : "Pacote restaurado");
-      if (!p.archived) refresh(p.store);
+      if (!p.archived) {
+        refresh(p.store);
+        if (p.carrier || p.store === "web") refresh("web");
+      }
       break;
     case "test":
       send("notify", {
@@ -602,10 +695,39 @@ function refresh(id) {
   }
   poll();
 }
+function notifyStep(parcel, p, step, item) {
+  const name = (parcel.alias || parcel.title).slice(0, 70);
+  const extra =
+    step === "delivered"
+      ? "Recebeu? Confirme no Rota."
+      : step === "near"
+        ? p.status.split(" • ")[1] ||
+          (item.meters != null ? distanceText(item.meters) : "")
+        : ["canceled", "attempt"].includes(step)
+          ? ""
+          : item.eta || p.eta || "";
+  send("notify", {
+    store: p.store,
+    id: parcel.id,
+    title: steps[step].label,
+    message: name + " · " + siteName(p) + (extra ? "\n" + extra : ""),
+  });
+}
 function receive({ data: m }) {
   const s = source(m.store),
     now = Date.now();
+  if (m.type === "update") {
+    newVersion = m.version || "";
+    if (m.state === "current") toast("Você já usa a versão mais recente.");
+    if (m.state === "error") toast("Não foi possível verificar agora.");
+    if (m.state === "failed")
+      toast("Não foi possível trocar os arquivos do Rota.");
+    if (!document.hidden) render();
+    return;
+  }
   if (m.type === "start" && !started) {
+    version = m.version || "";
+    newVersion = m.update || "";
     started = true;
     poll();
     return;
@@ -615,6 +737,13 @@ function receive({ data: m }) {
     return;
   }
   if (m.type === "shown") {
+    const target = m.id && db.items.find((p) => p.id === m.id);
+    if (target) {
+      const view = counts(summary(target));
+      page = names[view] ? view : "active";
+      selected = target.id;
+      filter = query = "";
+    }
     render();
     poll();
     return;
@@ -631,17 +760,22 @@ function receive({ data: m }) {
     return;
   }
   if (m.type === "capture" && s?.id === "web" && urlOK(m.url, "web")) {
-    const existing = db.items.find((p) => p.store === "web" && p.id === m.id);
-    const duplicate = db.items.find(
-      (p) => p.store === "web" && p.url === m.url,
-    );
+    const existing = db.items
+      .flatMap(feeds)
+      .find((p) => p.store === "web" && p.id === m.id);
+    const duplicate = db.items
+      .flatMap(feeds)
+      .find(
+        (p) => p.store === "web" && trackingKey(p.url) === trackingKey(m.url),
+      );
     const p = duplicate || existing || add(db, "web", m.url, s.alias);
     if (p.url !== m.url && p.title.startsWith("Pacote ·"))
       p.title = "Pacote · " + new URL(m.url).hostname;
     p.url = m.url;
     p.archived = false;
-    selected = p.id;
-    page = finished(p) ? "done" : "active";
+    const root = owner(db, p.id);
+    selected = root.id;
+    page = finished(summary(root)) ? "done" : "active";
     filter = query = "";
     receive({ data: { ...m, type: "view", state: "ok" } });
     toast("Página de rastreio salva");
@@ -693,8 +827,9 @@ function receive({ data: m }) {
       return;
     }
     const p = add(db, s.id, m.url, $("#name").value.trim());
-    selected = p.id;
-    page = finished(p) ? "done" : "active";
+    const root = owner(db, p.id);
+    selected = root.id;
+    page = finished(summary(root)) ? "done" : "active";
     filter = "";
     query = "";
     db.paused = db.paused.filter((id) => id !== s.id);
@@ -714,11 +849,13 @@ function receive({ data: m }) {
     const tracked =
       !m.result.list &&
       item &&
-      db.items.find(
-        (p) =>
-          p.store === s.id &&
-          ((item.code && p.code === item.code) || p.url === item.url),
-      );
+      db.items
+        .flatMap(feeds)
+        .find(
+          (p) =>
+            p.store === s.id &&
+            ((item.code && p.code === item.code) || p.url === item.url),
+        );
     m = { ...m, id: tracked?.id || "", state: "ok" };
   }
   const liveUpdate = m.type === "live";
@@ -729,9 +866,18 @@ function receive({ data: m }) {
     s.retry = now + 5000;
     return;
   }
-  const detail = m.id && db.items.find((p) => p.id === m.id);
+  const root = m.id && owner(db, m.id);
+  const detail = root && feeds(root).find((p) => p.id === m.id);
+  if (
+    m.id &&
+    (!detail || root.archived || (root.carrier && closed(summary(root))))
+  ) {
+    if (!liveUpdate && !openView) poll();
+    return;
+  }
   if (liveUpdate && (!detail || detail.archived || closed(detail))) return;
   const previous = detail && detail.events[0];
+  let moved = false;
   if (detail && m.result?.list && m.state === "ok") {
     // Old tracking links sometimes redirect to the current order list.
     for (const item of m.result.items) {
@@ -767,6 +913,16 @@ function receive({ data: m }) {
       const result = update(db, m.store, item, m.id, now);
       if (!result) continue;
       const { p, alert } = result;
+      const parcel = owner(db, p.id);
+      if (item.carrier && !m.result.list && p === parcel) {
+        const carrier = attachCarrier(db, p, item.carrier);
+        if (carrier) {
+          source("web").due[carrier.id] = 0;
+          if (selected === carrier.id) selected = p.id;
+        }
+      }
+      if (!m.result.list && item.trail?.length && setTrail(p, item.trail, now))
+        moved = true;
       if (result.historical) {
         geo.delete(p.id);
         send("stopMap", { store: p.store, id: p.id });
@@ -781,23 +937,17 @@ function receive({ data: m }) {
           meters: item.meters,
           image: liveUpdate ? geo.get(p.id)?.image : m.image,
         });
-      if (closed(p)) {
-        geo.delete(p.id);
-        send("stopMap", { store: p.store, id: p.id });
+      if (closed(p))
+        for (const x of feeds(parcel)) {
+          geo.delete(x.id);
+          send("stopMap", { store: x.store, id: x.id });
+        }
+      if (alert) {
+        save();
+        notifyStep(parcel, p, result.step, item);
       }
-      if (alert)
-        send("notify", {
-          store: p.store,
-          message:
-            (p.alias || p.title).slice(0, 72) +
-            " • " +
-            (pending(p)
-              ? "Loja informou entrega. Confirme no Rota."
-              : p.status) +
-            (item.meters != null && near(p) ? " · distância estimada" : "") +
-            (p.eta ? " · " + p.eta : ""),
-        });
     }
+    if (m.result.list) (db.seen ||= {})[s.id] = true;
     if (detail && !liveUpdate)
       s.due[m.id] =
         now +
@@ -807,7 +957,9 @@ function receive({ data: m }) {
             : 30000
           : detail.probe
             ? 3600000
-            : 120000);
+            : detail.trail?.length
+              ? 60000
+              : 120000);
   } else {
     const reason = m.state === "ok" ? "unknown" : m.state;
     if (detail) {
@@ -829,7 +981,13 @@ function receive({ data: m }) {
       s.list = s.retry;
     }
   }
-  if (liveUpdate && detail && previous === detail.events[0]) {
+  if (
+    liveUpdate &&
+    !moved &&
+    detail &&
+    !root.carrier &&
+    previous === detail.events[0]
+  ) {
     if (document.hidden || page !== "active" || selected !== detail.id) return;
     if (geo.get(m.id)?.driver && map && mapKey === m.id && $("#map")) {
       drawMap(detail);
@@ -907,7 +1065,7 @@ const names = {
   settings: "Preferências",
   stores: "Conexões",
 };
-const num = (k) => db.items.filter((p) => counts(p) === k).length;
+const num = (k) => db.items.filter((p) => counts(summary(p)) === k).length;
 const nav = (k, title, ic) =>
   button(
     "nav",
@@ -982,6 +1140,14 @@ function top() {
       db.alerts ? "Silenciar avisos" : "Ativar avisos",
       db.alerts ? "Bell" : "BellOff",
     ) +
+    (newVersion
+      ? button(
+          "applyUpdate",
+          "Atualizar para " + esc(newVersion),
+          "RefreshCw",
+          "dark",
+        )
+      : "") +
     button("add", "Adicionar", "Plus", "primary") +
     "</div>";
 }
@@ -999,11 +1165,20 @@ const badge = (p) =>
   "</span>";
 function list() {
   const arr = db.items
+    .map((p) => summary(p))
     .filter(
       (p) =>
         counts(p) === page &&
         (!filter || p.store === filter) &&
-        [p.alias, p.title, p.code, siteName(p), p.status]
+        [
+          p.alias,
+          p.title,
+          p.code,
+          siteName(p),
+          p.status,
+          p.carrier && siteName(p.carrier),
+          p.carrier?.status,
+        ]
           .join(" ")
           .toLowerCase()
           .includes(query.toLowerCase()),
@@ -1048,6 +1223,7 @@ function list() {
           logo(p.store) +
           '<div class="text"><small>' +
           esc(siteName(p)) +
+          (p.carrier ? " + " + esc(siteName(p.carrier)) : "") +
           (p.code ? " · …" + esc(p.code.slice(-5)) : "") +
           "</small><strong>" +
           esc(p.alias || p.title) +
@@ -1056,7 +1232,9 @@ function list() {
           '</div><div class="line">' +
           badge(p) +
           "<small>" +
-          elapsed(p.updated) +
+          (!closed(p) && lastPlace(p)
+            ? esc(placeName(lastPlace(p)))
+            : elapsed(p.updated)) +
           "</small></div></button>",
       )
       .join("") ||
@@ -1104,19 +1282,78 @@ function distanceText(meters) {
     " em linha reta"
   );
 }
-function detail(p) {
-  if (!p) return empty();
+function feedRows(root) {
+  if (root.archived || (!root.carrier && root.store !== "web")) return "";
+  return (
+    '<div class="feeds">' +
+    feeds(root)
+      .map((x) => {
+        const role = root.carrier
+          ? x === root
+            ? "Loja"
+            : "Transportadora"
+          : "Site";
+        const name = esc(siteName(x));
+        const id = 'data-id="' + x.id + '"';
+        const message =
+          x.error === "login"
+            ? "Entre no site"
+            : x.error
+              ? "Falha na leitura"
+              : paused(x.store)
+                ? "Pausado"
+                : elapsed(x.updated);
+        return (
+          '<div class="line feed">' +
+          I(x === root ? "Store" : "Truck", 18) +
+          '<div class="text"><small>' +
+          role +
+          " · " +
+          name +
+          "</small><strong>" +
+          esc(x.status) +
+          "</strong></div>" +
+          "<small>" +
+          esc(message) +
+          "</small>" +
+          tool(
+            "official",
+            "Abrir " + role.toLowerCase() + " · " + name,
+            "ExternalLink",
+            id,
+          ) +
+          tool("remove-feed", "Remover " + name, "X", id) +
+          "</div>"
+        );
+      })
+      .join("") +
+    "</div>"
+  );
+}
+function detail(root) {
+  if (!root) return empty();
+  const p = summary(root, true);
   const g = live(p),
     s = source(p.store);
+  const done = p.steps || {};
+  const times = [
+    done.prep,
+    done.transit,
+    done.pickup || done.out || done.near,
+    done.delivered,
+  ];
+  const place = !closed(p) && lastPlace(p);
   const geoLabel = g?.driver
     ? "Mapa estimado"
     : g?.image
       ? "Mapa da loja"
-      : p.store === "sh"
-        ? "Somente status"
-        : finished(p)
-          ? "Rastreio encerrado"
-          : "Sem localização";
+      : place
+        ? placeName(place)
+        : p.store === "sh"
+          ? "Somente status"
+          : finished(p)
+            ? "Rastreio encerrado"
+            : "Sem localização";
   const warning = closed(p)
     ? ""
     : paused(p.store)
@@ -1150,6 +1387,7 @@ function detail(p) {
       p.archived ? "RotateCcw" : "Archive",
     ) +
     "</div>" +
+    feedRows(root) +
     (warning
       ? '<div class="warning">' +
         I("AlertCircle", 16) +
@@ -1180,9 +1418,11 @@ function detail(p) {
               ? '<img class="crop" src="' +
                 g.image +
                 '" alt="Mapa disponibilizado pela loja">'
-              : '<img src="cidade.svg" class="city" alt="">') +
+              : place
+                ? '<div id="map"></div>'
+                : '<img src="cidade.svg" class="city" alt="">') +
           '<span class="map-label">' +
-          I(g?.driver || g?.image ? "MapPin" : "Info", 15) +
+          I(g?.driver || g?.image || place ? "MapPin" : "Info", 15) +
           geoLabel +
           (g?.image || g?.driver ? " · " + hour(g.at) : "") +
           "</span></div>") +
@@ -1208,9 +1448,11 @@ function detail(p) {
     !g?.image &&
     g?.meters == null &&
     !closed(p) &&
+    !place &&
     p.store !== "sh"
       ? "<p>A loja ainda não compartilhou uma posição identificável para este pacote.</p>"
       : "") +
+    (place ? whereabouts(place) : "") +
     (!closed(p) && !p.archived
       ? button(
           "received",
@@ -1220,7 +1462,12 @@ function detail(p) {
         )
       : "") +
     '<div class="steps">' +
-    ["Em preparação", "Em trânsito", "Na rua", "Entregue"]
+    [
+      "Em preparação",
+      "Em trânsito",
+      p.steps?.pickup ? "Retirada" : "Na rua",
+      "Entregue",
+    ]
       .map(
         (a, i) =>
           '<div class="' +
@@ -1228,6 +1475,7 @@ function detail(p) {
           '">' +
           I(["Package", "Truck", "MapPin", "PackageCheck"][i], 16) +
           a +
+          (times[i] ? "<small>" + date(times[i]) + "</small>" : "") +
           "</div>",
       )
       .join("") +
@@ -1245,6 +1493,7 @@ function detail(p) {
         (e) =>
           '<div class="event"><i></i><div class="text"><strong>' +
           esc(e.status) +
+          (e.site ? " · " + esc(e.site) : "") +
           "</strong>" +
           (e.eta && e.eta !== e.status
             ? "<small>" + esc(e.eta) + "</small>"
@@ -1259,7 +1508,11 @@ function detail(p) {
     "</div></article>"
   );
 }
+// Temporary readings such as "Aguardando atualização" keep the reached step.
 function stage(p) {
+  return Math.max(stageOf(p), [-1, 0, 1, 2, 2, 2, 3][reached(p)]);
+}
+function stageOf(p) {
   return p.status === "Entrega concluída"
     ? 3
     : route(p) || p.status === "Pronta para retirada"
@@ -1275,15 +1528,147 @@ function stage(p) {
           ? 0
           : -1;
 }
+function whereabouts(place) {
+  return (
+    '<div class="where">' +
+    I("Truck", 22) +
+    '<div class="text"><small>' +
+    esc(place.moving ? "Saiu de" : place.kind || "Último local informado") +
+    "</small><strong>" +
+    esc(placeName(place)) +
+    (place.to ? " → " + esc(placeName(place.to)) : "") +
+    "</strong><small>" +
+    (place.moving && place.kind ? esc(place.kind) + " · " : "") +
+    "Registro de " +
+    date(place.at) +
+    " · " +
+    hour(place.at) +
+    "</small></div></div>"
+  );
+}
+const mapId = (p) => {
+  if (!p) return "";
+  const g = live(summary(p));
+  return g?.driver ? p.id : p.id + ":trail";
+};
 function live(p) {
   if (closed(p)) return null;
-  const g = geo.get(p.id);
+  const extra =
+    p.carrier &&
+    !p.carrier.error &&
+    !paused(p.carrier.store) &&
+    geo.get(p.carrier.id);
+  const g =
+    extra && (extra.driver || extra.image || extra.meters != null)
+      ? extra
+      : geo.get(p.id);
   return !paused(p.store) &&
     !p.archived &&
     !p.error &&
     Date.now() - g?.at < 125000
     ? g
     : null;
+}
+function createMap() {
+  map = L.map("map", { attributionControl: false, scrollWheelZoom: false });
+  map.on("dragstart", () => (pan = true));
+  map.getContainer().addEventListener("click", (e) => {
+    if (e.target.closest(".leaflet-control-zoom")) pan = true;
+  });
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+  }).addTo(map);
+  L.control
+    .attribution({ prefix: false })
+    .addAttribution(
+      '<a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap</a>',
+    )
+    .addTo(map);
+}
+const truckIcon = () =>
+  L.divIcon({
+    className: "truck",
+    iconSize: [58, 40],
+    iconAnchor: [29, 34],
+    html: '<svg viewBox="0 0 58 40" aria-hidden="true"><ellipse cx="29" cy="36" rx="25" ry="3" fill="#20183b" opacity=".22"/><path d="M4 9a4 4 0 0 1 4-4h28v25H4z" fill="#ff6a3d"/><path d="M36 12h9a4 4 0 0 1 3.300 1.700l5 7.300a4 4 0 0 1 .7 2.300V30H36z" fill="#ea522a"/><path d="M40 15h5l4.500 7H40z" fill="#fff"/><path d="M13 12h14M10 18h12M13 24h10" stroke="#fff" stroke-width="2.400" stroke-linecap="round" opacity=".85"/><g fill="#302755" stroke="#fff" stroke-width="2"><circle cx="15" cy="31" r="5"/><circle cx="43" cy="31" r="5"/></g></svg>',
+  });
+// Cities come from the store's tracking events, not from GPS.
+function drawTrail(p) {
+  const trail = p.trail,
+    place = trail.at(-1),
+    spots = trail.map((x) => [x.lat, x.lon]),
+    here = spots.at(-1);
+  const label = esc(placeName(place));
+  const fit = (animate) => {
+    const pts = place.to ? [...spots, [place.to.lat, place.to.lon]] : spots;
+    if (new Set(pts.map(String)).size > 1)
+      map.fitBounds(pts, { padding: [58, 58], maxZoom: 9, animate });
+    else map.setView(here, place.city ? 8 : 6, { animate });
+  };
+  const signature = JSON.stringify([spots, place.to]);
+  if (map && trailDrawn === signature) {
+    map.invalidateSize({ pan: false });
+    if (!pan) fit(false);
+    return;
+  }
+  const from = map && markers[0]?.getLatLng();
+  if (!map) {
+    createMap();
+    mapKey = mapId(current());
+    markers = [];
+    dots = L.layerGroup().addTo(map);
+  }
+  trailDrawn = signature;
+  dots.clearLayers();
+  L.polyline(spots, { color: "#6257b7", weight: 3, interactive: false }).addTo(
+    dots,
+  );
+  if (place.to)
+    L.polyline([here, [place.to.lat, place.to.lon]], {
+      color: "#6257b7",
+      weight: 3,
+      dashArray: "5 8",
+      interactive: false,
+    }).addTo(dots);
+  for (const x of [...trail.slice(0, -1), ...(place.to ? [place.to] : [])])
+    L.circleMarker([x.lat, x.lon], {
+      radius: 6,
+      color: "#fff",
+      weight: 2,
+      fillColor: x === place.to ? "#ea522a" : "#6257b7",
+      fillOpacity: 1,
+    })
+      .bindTooltip(
+        esc(placeName(x)) + (x.at ? " · " + date(x.at) : " · próximo local"),
+      )
+      .addTo(dots);
+  if (!markers.length)
+    markers = [
+      L.marker(here, { icon: truckIcon(), zIndexOffset: 900 }).addTo(map),
+    ];
+  markers[0].unbindTooltip().bindTooltip(label, {
+    permanent: true,
+    direction: "top",
+    offset: [0, -32],
+    className: "placeTip",
+  });
+  if (!pan) fit(false);
+  if (!from || (from.lat === here[0] && from.lng === here[1])) return;
+  const view = map,
+    then = performance.now(),
+    still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  cancelAnimationFrame(motion);
+  const step = (time) => {
+    if (view !== map) return;
+    const t = still ? 1 : Math.min(1, Math.max(0, (time - then) / 1800));
+    const k = t * t * (3 - 2 * t);
+    markers[0].setLatLng([
+      from.lat + (here[0] - from.lat) * k,
+      from.lng + (here[1] - from.lng) * k,
+    ]);
+    if (t < 1) motion = requestAnimationFrame(step);
+  };
+  motion = requestAnimationFrame(step);
 }
 function drawMap(p) {
   if (!$("#map") && !$(".crop")) {
@@ -1301,7 +1686,11 @@ function drawMap(p) {
         "</div>",
     );
   if (!$("#map")) return;
-  const g = live(p);
+  const g = live(summary(p));
+  if (!g?.driver) {
+    drawTrail(summary(p));
+    return;
+  }
   const pts = [g.home, g.driver];
   if (map) {
     map.invalidateSize({ pan: false });
@@ -1341,20 +1730,7 @@ function drawMap(p) {
     return;
   }
   mapKey = p.id;
-  map = L.map("map", { attributionControl: false, scrollWheelZoom: false });
-  map.on("dragstart", () => (pan = true));
-  map.getContainer().addEventListener("click", (e) => {
-    if (e.target.closest(".leaflet-control-zoom")) pan = true;
-  });
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-  }).addTo(map);
-  L.control
-    .attribution({ prefix: false })
-    .addAttribution(
-      '<a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap</a>',
-    )
-    .addTo(map);
+  createMap();
   line = L.polyline(pts, {
     color: "#6257b7",
     weight: 3,

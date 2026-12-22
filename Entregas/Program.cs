@@ -7,11 +7,16 @@ using System.Diagnostics;
 static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        var version = typeof(Program).Assembly.GetName().Version!;
+        version = new Version(version.Major, version.Minor, version.Build);
         using var m = new Mutex(true, "RotaEntregasV2", out bool first);
+        if (!first && (args.Contains("--atualizado") || Atualizacao.FecharAnterior(version)))
+            try { first = m.WaitOne(TimeSpan.FromSeconds(20)); } catch (AbandonedMutexException) { first = true; }
         if (!first) { if (EventWaitHandle.TryOpenExisting("MostrarRotaV2", out var e)) e.Set(); return; }
-        ApplicationConfiguration.Initialize(); Application.Run(new Radar());
+        ApplicationConfiguration.Initialize(); Application.Run(new Radar(version, args.Contains("--atualizado"), args.Contains("--oculto")));
+        if (Radar.Reabrir is { } next) { m.ReleaseMutex(); Process.Start(next); }
     }
 }
 class Loja(string id, string nome, string dominio, string inicio)
@@ -47,8 +52,20 @@ partial class Radar : Form
     ];
     readonly string script;
     bool exit, ready;
-    public Radar()
+    // Windows shows one balloon at a time, so queue them.
+    readonly Queue<(string title, string text, string id)> notices = [];
+    DateTime lastNotice; string noticeId = "";
+    public static ProcessStartInfo? Reabrir;
+    readonly Version version;
+    (Version version, string dir)? update;
+    bool checkingUpdate, hidden;
+    DateTime nextCheck = DateTime.UtcNow.AddSeconds(25), hiddenAt = DateTime.UtcNow;
+    public Radar(Version version, bool updated, bool startHidden)
     {
+        this.version = version; hidden = startHidden;
+        if (hidden) { Opacity = 0; ShowInTaskbar = false; }
+        try { Atualizacao.Limpar(AppContext.BaseDirectory); } catch { }
+        if (updated) notices.Enqueue(("Rota atualizado", "Você está usando a versão " + version + ".", ""));
         Directory.CreateDirectory(dir);
         using var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("Entregas.monitor.js")!);
         script = "(()=>{" + reader.ReadToEnd() + "\nreturn ler(";
@@ -59,8 +76,8 @@ partial class Radar : Form
         icon.ContextMenuStrip.Items.Add("Abrir Rota", null, (_, _) => Mostrar());
         icon.ContextMenuStrip.Items.Add("Sincronizar", null, (_, _) => Send(new { type = "refresh" }));
         icon.ContextMenuStrip.Items.Add("Sair", null, (_, _) => Quit());
-        icon.DoubleClick += (_, _) => Mostrar(); icon.BalloonTipClicked += (_, _) => Mostrar();
-        FormClosing += (_, e) => { if (!exit && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+        icon.DoubleClick += (_, _) => Mostrar(); icon.BalloonTipClicked += (_, _) => Mostrar(noticeId);
+        FormClosing += (_, e) => { if (!exit && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Ocultar(); } };
         FormClosed += (_, _) => { exit = true; timer.Stop(); icon.Dispose(); abrir.Dispose(); };
         Controls.Add(ui);
         Shown += async (_, _) =>
@@ -83,11 +100,52 @@ partial class Radar : Form
             catch (Exception ex) { Failure(ex.Message); }
         };
         int ticks = 0;
-        timer.Tick += (_, _) => { if (abrir.WaitOne(0)) Mostrar(); if (++ticks % 3 == 0) { Send(new { type = "tick" }); foreach (var key in maps.Keys.ToArray()) _ = CheckMap(key.store, key.id); } };
+        timer.Tick += (_, _) => { if (abrir.WaitOne(0)) Mostrar(); ShowNotice(); UpdateTick(); if (++ticks % 3 == 0) { Send(new { type = "tick" }); foreach (var key in maps.Keys.ToArray()) _ = CheckMap(key.store, key.id); } };
         timer.Start();
     }
     void Failure(string msg) { if (!exit) MessageBox.Show(this, msg, "Rota", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-    void Mostrar() { Show(); WindowState = FormWindowState.Normal; Activate(); Send(new { type = "shown" }); }
+    void Ocultar() { hiddenAt = DateTime.UtcNow; Hide(); }
+    void UpdateTick()
+    {
+        if (DateTime.UtcNow >= nextCheck) _ = Verificar(false);
+        // Install by itself only while nobody is using the window.
+        if (update != null && ready && !Visible && notices.Count == 0 && DateTime.UtcNow - hiddenAt > TimeSpan.FromSeconds(60) && stores.All(s => s.Login == null)) Atualizar(true);
+    }
+    async Task Verificar(bool asked)
+    {
+        if (checkingUpdate) return;
+        checkingUpdate = true; nextCheck = DateTime.UtcNow.AddHours(6);
+        string state = "current";
+        try
+        {
+            update ??= await Atualizacao.Baixar(version, Path.Combine(dir, "Atualizacao"));
+            if (update != null) state = "ready";
+        }
+        catch { state = "error"; }
+        finally { checkingUpdate = false; }
+        if (asked || update != null) Send(new { type = "update", state, version = update?.version.ToString() });
+    }
+    void Atualizar(bool background)
+    {
+        if (update is not { } next) return;
+        try { Atualizacao.Trocar(next.dir, AppContext.BaseDirectory); }
+        catch
+        {
+            update = null; nextCheck = DateTime.UtcNow.AddHours(6);
+            Send(new { type = "update", state = "failed" });
+            return;
+        }
+        Reabrir = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Entregas.exe"), background ? "--atualizado --oculto" : "--atualizado") { UseShellExecute = false };
+        Quit();
+    }
+    void Mostrar(string id = "") { hidden = false; Opacity = 1; ShowInTaskbar = true; Show(); WindowState = FormWindowState.Normal; Activate(); Send(new { type = "shown", id }); }
+    void ShowNotice()
+    {
+        if (exit || notices.Count == 0 || DateTime.UtcNow - lastNotice < TimeSpan.FromSeconds(7)) return;
+        var n = notices.Dequeue();
+        lastNotice = DateTime.UtcNow; noticeId = n.id;
+        icon.ShowBalloonTip(9000, n.title, n.text, ToolTipIcon.Info);
+    }
     void Quit() { exit = true; Close(); }
     void Send(object value) { if (ready && !exit && !ui.IsDisposed) ui.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(value)); }
     void Message(string json)
@@ -99,11 +157,19 @@ partial class Radar : Form
             var s = stores.FirstOrDefault(x => x.Id == Val("store"));
             switch (Val("action"))
             {
-                case "ready": ready = true; Send(new { type = "start" }); break;
-                case "hide": Hide(); break;
+                case "ready":
+                    ready = true; Send(new { type = "start", version = version.ToString(), update = update?.version.ToString() });
+                    if (hidden) { hidden = false; Hide(); Opacity = 1; ShowInTaskbar = true; }
+                    break;
+                case "checkUpdate": _ = Verificar(true); break;
+                case "applyUpdate": BeginInvoke(() => Atualizar(false)); break;
+                case "hide": Ocultar(); break;
                 case "exit": BeginInvoke(Quit); break;
                 case "notify":
-                    var msg = Val("message"); if (msg.Length > 0) icon.ShowBalloonTip(9000, "Rota • " + (s?.Nome ?? "Aviso de teste"), msg[..Math.Min(230, msg.Length)], ToolTipIcon.Info); break;
+                    var msg = Val("message"); var title = Val("title");
+                    if (title == "") title = "Rota • " + (s?.Nome ?? "Aviso de teste");
+                    if (msg.Length > 0) { notices.Enqueue((title[..Math.Min(60, title.Length)], msg[..Math.Min(230, msg.Length)], Val("id"))); ShowNotice(); }
+                    break;
                 case "login" when s != null: _ = Login(s, Val("url"), Val("id")); break;
                 case "sync" when s != null: _ = Sync(s, Val("url"), Val("id")); break;
                 case "pause" when s != null: Release(s); StopMap(s); break;

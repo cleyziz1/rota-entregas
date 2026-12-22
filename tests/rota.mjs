@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   initial,
+  attachCarrier,
+  owner,
+  removeFeed,
+  summary,
   add,
   update,
   nextTask,
@@ -145,6 +149,27 @@ test("Oficial Farma e Loggi distinguem eventos reais de etapas futuras", () => {
     loja,
     "<div>Enviado</div><div>Código de Rastreio</div>" + etapas,
   );
+  const link = "https://app.loggi.com/rastreador/TESTE001";
+  const anchor = '<a href="' + link + '">Rastreie sua entrega</a>';
+  assert.equal(read(loja, etapas + anchor).carrier, link);
+  const outra = "https://transportadora.example/track/ABC123/";
+  assert.equal(
+    read(loja, etapas + '<a href="' + outra + '">ABC123</a>').carrier,
+    outra,
+  );
+  assert.equal(
+    read(loja, etapas + anchor + anchor.replace("TESTE001", "TESTE002"))
+      .carrier,
+    "",
+  );
+  assert.equal(
+    read(loja, etapas + "<footer>" + anchor + "</footer>").carrier,
+    "",
+  );
+  assert.equal(
+    read(loja, etapas + anchor.replace("https:", "http:")).carrier,
+    "",
+  );
   assert.equal(item.status, "Enviado");
   assert.match(item.eta, /06\/01\/2027/);
   assert.equal(read(loja, etapas).status, "Enviado");
@@ -172,6 +197,67 @@ test("Oficial Farma e Loggi distinguem eventos reais de etapas futuras", () => {
     ["Entregue", "Entrega concluída"],
   ])
     assert.equal(read(loggi, "<h1>" + text + "</h1>" + barra).status, status);
+});
+
+test("agrupa pelo link, mantém os dois históricos e consulta cada fonte", () => {
+  const db = initial(),
+    url = "https://app.loggi.com/rastreador/TESTE001";
+  const loja = add(db, "web", "https://loja.example/pedido/111", "Compra");
+  const outro = add(
+    db,
+    "web",
+    "https://app.loggi.com/rastreador/TESTE002",
+    "Compra",
+  );
+  const c = add(db, "web", url + "?utm_source=loja", "Compra");
+  update(db, "web", { url: c.url, status: "Aguardando envio" }, c.id, 10);
+  update(
+    db,
+    "web",
+    { url: loja.url, status: "Enviado", eta: "Amanhã" },
+    loja.id,
+    20,
+  );
+  assert.equal(attachCarrier(db, loja, url), c);
+  assert.equal(db.items.length, 2);
+  assert.equal(owner(db, c.id), loja);
+  assert.equal(add(db, "web", url, ""), c);
+  assert.equal(summary(loja, true).events.length, 2);
+  assert.equal(summary(loja).eta, "Amanhã");
+  assert.equal(summary(loja).status, "Aguardando envio");
+  const s = { id: "web", due: { [loja.id]: 500, [outro.id]: 500 }, retry: 0 };
+  assert.equal(nextTask(db, s, 100), c);
+  update(db, "web", { url, status: "Saiu para entrega" }, c.id, 100);
+  assert.equal(summary(loja).status, "Saiu para entrega");
+  assert.equal(loja.status, "Enviado");
+  assert.equal(removeFeed(db, loja, c.id), loja);
+  assert.ok(c.archived);
+  assert.equal(attachCarrier(db, loja, url), undefined);
+  assert.equal(nextTask(db, s, 100), null);
+  c.archived = false;
+  attachCarrier(db, loja, url);
+  assert.equal(removeFeed(db, loja, loja.id), c);
+  assert.ok(loja.archived);
+  assert.equal(nextTask(db, s, 100), c);
+  assert.equal(c.alias, "Compra");
+});
+
+test("descobre a transportadora sem cadastro e encerra as duas consultas ao confirmar", () => {
+  const db = initial(),
+    loja = add(db, "web", "https://loja.example/pedido/1", "Pedido");
+  const url = "https://entregas.example/consulta/ABC123";
+  const c = attachCarrier(db, loja, url);
+  assert.equal(db.items.length, 1);
+  assert.equal(c.url, url);
+  assert.equal(attachCarrier(db, c, "https://outra.example/ABC123"), undefined);
+  update(db, "web", { url, status: "Entrega concluída" }, c.id);
+  assert.ok(pending(summary(loja)));
+  confirmDelivery(loja);
+  assert.ok(finished(summary(loja)));
+  assert.equal(
+    nextTask(db, { id: "web", due: {}, retry: 0 }, Date.now()),
+    null,
+  );
 });
 
 test("lojas e URLs válidas", () => {
@@ -349,7 +435,7 @@ test("rota, limite, oscilação, conclusão e histórico", () => {
   assert.equal(read(50, "Entrega concluída").alert, true);
   assert.equal(read(1000), undefined);
   assert.equal(p.status, "Entrega concluída");
-  assert.equal(p.events.length, 6);
+  assert.equal(p.events.length, 4);
 });
 test("distância configurável e alerta ausente na Shopee", () => {
   const db = initial();
@@ -565,6 +651,34 @@ test("painel local, notificações e controles", async () => {
       data: { type: "result", store: "web", state: "login", id: parcel.id },
     });
     assert.match(d.querySelector(".warning").textContent, /Entre no site/);
+    const carrier = "https://app.loggi.com/rastreador/TESTE003";
+    const sync = (id, url, status, extra = {}) =>
+      receive({
+        data: {
+          type: "result",
+          store: "web",
+          id,
+          state: "ok",
+          result: { list: false, items: [{ url, status, ...extra }] },
+        },
+      });
+    sync(parcel.id, tracking, "Enviado", { carrier });
+    const rows = () => d.querySelectorAll(".feed");
+    assert.equal(rows().length, 2);
+    assert.equal(d.querySelectorAll(".row").length, 1);
+    const carrierId = rows()[1].querySelector('[data-a="remove-feed"]').dataset
+      .id;
+    sync(carrierId, carrier, "Aguardando envio");
+    assert.match(rows()[0].textContent, /Enviado/);
+    assert.match(rows()[1].textContent, /Aguardando envio/);
+    rows()[1].querySelector('[data-a="official"]').click();
+    assert.equal(messages.at(-1).url, carrier);
+    receive({ data: { type: "closed", store: "web" } });
+    rows()[1].querySelector('[data-a="remove-feed"]').click();
+    click("detach");
+    sync(parcel.id, tracking, "Enviado", { carrier });
+    assert.equal(rows().length, 1);
+    assert.equal(d.querySelectorAll(".row").length, 1);
     click("official");
     assert.equal(messages.at(-1).url, tracking);
   } finally {
